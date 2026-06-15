@@ -6,6 +6,8 @@
 
 本方案延续架构设计中的核心约束：`VisitCase` 只作为一次门诊主线索引，挂号、候诊、检查、检验、处置、处方、支付、退款、发药、病历、病案和 AI 调用分别维护独立状态；AI 输出只作为建议、草稿、风险提示或初步报告，必须经过对应角色人工确认后才能进入正式业务记录。
 
+编码阶段以本文档作为技术实施路线，以 `docs/2_design.md` 作为领域对象、接口字段、表字段、状态冲突和异常矩阵的详细契约来源。本文档不再重复每个 DTO 和每张表的完整字段，但必须在 REST API、数据库和验收章节给出可执行索引，避免实现者只看到技术路线而找不到详细落点。
+
 ## 技术事实与选型依据
 
 已确认的外部技术事实如下：
@@ -162,20 +164,40 @@ JPA 关系采用“保留外键 id + 必要的只读关联”策略：
 
 ### 表分组
 
-第一批必须建表：
+第一阶段必须落库的核心闭环表：
 
 - 身份：`user_accounts`、`role_assignments`。
 - 档案：`patient_profiles`、`staff_profiles`、`departments`、`doctor_schedules`。
 - 预问诊和挂号：`pre_consultation_sessions`、`triage_result_records`、`registrations`、`queue_tickets`、`visit_cases`。
 - 坐诊：`initial_consultation_records`、`diagnosis_records`。
 - 医嘱目录和订单：`examination_items`、`lab_test_items`、`treatment_items`、`examination_orders`、`lab_test_orders`、`treatment_orders`、`ai_order_suggestion_confirmations`。
-- 医技和处置执行：`medical_tech_tasks`、`examination_results`、`lab_test_results`、`treatment_execution_tasks`、`treatment_execution_records`。
-- 处方药房：`drug_items`、`prescription_templates`、`prescription_template_items`、`prescriptions`、`prescription_items`、`dispense_records`、`pharmacy_return_records`。
-- 收费退款发票：`payment_records`、`refund_records`、`refund_operation_logs`、`invoice_records`、`invoice_reprint_records`、`settlement_records`。
+- 医技和处置执行：`medical_tech_tasks`、`examination_results`、`lab_test_results`；若第一阶段实现处置独立执行入口，同步落 `treatment_execution_tasks`、`treatment_execution_records`，否则先保留 `treatment_orders` 中的执行状态并在第二阶段补齐任务表。
+- 处方药房：`drug_items`、`prescriptions`、`prescription_items`、`dispense_records`；若第一阶段实现处方模板，补充 `prescription_templates`、`prescription_template_items`。
+- 收费支付：`payment_records`。
 - 病历病案：`medical_record_drafts`、`medical_records`、`case_archives`、`case_archive_supplements`。
-- AI 与反馈：`ai_interaction_records`、`knowledge_entries`、`quality_feedback_records`。
+- AI：`ai_interaction_records`。
 
-如果课程周期较短，发票补打、日结、质量反馈、处置独立执行、退药退款可以延后，但表结构和状态字段不要与核心主流程冲突。
+按功能启用再落库或第二阶段补齐的表：
+
+- 退款：`refund_records`、`refund_operation_logs`。只要启用挂号取消退费、检查/检验/处置退费或退药退款，就必须同时落这两张表，不允许把退款状态分散写入各业务表。
+- 退药：`pharmacy_return_records`。第一阶段只跑通发药时可不建；启用退药时必须和统一退款模型一起实现。
+- 发票和日结：`invoice_records`、`invoice_reprint_records`、`settlement_records`。第一阶段可只在支付响应中返回模拟票据摘要；启用发票页面、补打或日结后再建表。
+- 知识库和 RAG：`knowledge_entries`。若第一阶段只使用 Mock AI 或普通 HTTP AI，可不建；启用 RAG 后再建并记录知识库版本和检索引用。
+- 质量反馈：`quality_feedback_records`。第一阶段可先在 AI 确认记录中保留采纳状态；启用患者评价、AI 采纳率统计或管理端质量页后再建表。
+
+上述裁剪只影响第一阶段是否建表和做页面，不改变字段语义。若某增强能力被启用，字段和关系必须按 `docs/2_design.md` 的“核心表字段与关系设计”落地，不能使用临时 JSON 或散落状态替代。
+
+### 字段级契约索引
+
+字段级契约以 `docs/2_design.md` 的“核心表字段与关系设计”为权威来源。编码时按该章节生成 Entity、DTO、DDL 和索引检查清单，并结合本文的 JPA 映射原则执行：
+
+- 身份、患者、员工、科室、排班字段：见 `departments`、`user_accounts`、`role_assignments`、`patient_profiles`、`staff_profiles`、`doctor_schedules`。
+- 预问诊、挂号、候诊、就诊字段：见 `pre_consultation_sessions`、`triage_result_records`、`registrations`、`queue_tickets`、`visit_cases`。
+- 坐诊、诊断、医嘱、医技和处置字段：见 `initial_consultation_records`、`diagnosis_records`、`examination_orders`、`lab_test_orders`、`treatment_orders`、`medical_tech_tasks`、`treatment_execution_tasks`、结果和执行记录表。
+- 处方、支付、退款、发票、药房字段：见 `drug_items`、处方模板、`prescriptions`、`prescription_items`、`payment_records`、`refund_records`、`refund_operation_logs`、`dispense_records`、`pharmacy_return_records`、发票和日结表。
+- 病历、病案、AI、知识库和质量反馈字段：见 `medical_record_drafts`、`medical_records`、`case_archives`、`case_archive_supplements`、`ai_interaction_records`、`knowledge_entries`、`quality_feedback_records`。
+
+字段清单中的唯一约束、必填性、枚举取值、快照字段和历史保留规则必须同步到 JPA Entity、数据库索引、请求校验和 Knife4j schema。若实现阶段为了课程进度裁剪某表，必须在数据库设计文档中标明“未启用能力”和后续补齐位置。
 
 ### 当前有效唯一约束
 
@@ -322,7 +344,7 @@ AI 模块提供统一接口：
 
 ## REST API 实现策略
 
-接口路径沿用架构设计，不再另设一套命名。Controller 分组：
+接口路径、请求字段、响应字段、状态冲突和权限规则以 `docs/2_design.md` 的接口章节为契约来源；本文不另设第二套命名。Controller 分组：
 
 - `AuthController`
 - `PatientController`
@@ -346,6 +368,20 @@ AI 模块提供统一接口：
 - `AiController`
 
 DTO 命名使用 `XxxRequest`、`XxxResponse`、`XxxSummaryResponse`、`XxxPageQuery`。请求 DTO 使用 Bean Validation；枚举字段前端传字符串，后端使用枚举绑定并在错误时返回可读提示。
+
+接口 DTO 落地索引：
+
+- 身份和当前用户：`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/switch-role`、`POST /api/auth/logout`；用于 JWT、角色集合、当前激活角色和工作台入口。
+- 患者、预问诊、分诊和挂号：患者注册/登录兼容接口、`POST /api/triage/consult`、`POST /api/registration/create`、挂号列表、取消和支付恢复字段；挂号创建必须支持 `preConsultationSessionId` 与 `triageResultId`。
+- 医生队列和坐诊：`GET /api/doctor/queue`、叫号、过号、重叫、接诊、初诊保存、诊断确认、`GET /api/visit/{visitCaseId}/overview`、`GET /api/visit/{visitCaseId}/actions`。
+- AI 辅助与医嘱确认：`POST /api/ai/diagnostic-assist`、检查/检验/处置创建、AI 建议确认撤销、用药建议、AI 报告和 AI 病历生成接口。
+- 医技和处置：医技任务列表、接收、开始、结果保存、更正；处置任务列表、接收、开始、执行保存和取消/退费。开始执行接口是进入 `IN_PROGRESS` 的唯一显式入口。
+- 处方和药房：处方模板、处方创建、AI 审核、确认、列表、详情、待发药列表、发药确认和退药。处方支付成功后药房列表由 `PrescriptionStatus=PAID` 派生，不预创建发药记录。
+- 支付、退款、发票和日结：费用列表、支付、退款申请、确认、处理、详情、发票列表、发票详情、补打和日结。退款必须使用 `RefundRecord + RefundOperationLog`。
+- 病历病案：病历生成、保存、列表、详情、病案详情、完整性检查、归档和归档后补充。
+- 管理端和质量反馈：基础资料、账号角色、知识库、患者反馈、AI 采纳反馈、管理端质量统计。
+
+每个接口的实现顺序为：先按 `docs/2_design.md` 抽取 Request/Response 字段和错误条件，再按本文的统一响应、异常映射、事务边界、幂等和状态机规则编码。Knife4j schema 必须覆盖核心字段、枚举说明、401/403/409 响应和降级结构；只在代码中存在但文档中不可见的 DTO 视为未完成。
 
 读模型接口必须优先实现：
 
@@ -578,6 +614,21 @@ AI 调用统一交互：
 13. AI 生成病历，医生保存。
 14. 病案完整性检查和归档。
 
+最小异常验收清单：
+
+1. AI 分诊或诊断辅助超时：`AiInteractionRecord` 写入失败或降级状态，接口返回 `degraded=true` 和 `manualContinue=true`，前端停止 loading，患者或医生可手动继续。
+2. 未支付挂号不进医生队列：创建挂号后未支付时不得生成 `QueueTicket` 和 `VisitCase`；医生队列不可见；支付成功后才生成候诊票和就诊。
+3. 队列过号和重叫：已叫号患者可过号，`QueueTicket=PASSED` 且 `Registration=WAITING`；默认叫号不自动选中过号票，医生显式重叫后回到 `CALLED`。
+4. 医技任务未开始不能保存结果：`PENDING` 或 `ACCEPTED` 任务保存结果返回 409；启用自动开始配置时必须补齐 `acceptedAt`、`startedAt` 并返回 `autoStarted=true`。
+5. 处置任务未开始不能保存执行记录：规则与医技一致；已开始或已完成的处置不能走普通未执行退款。
+6. 支付幂等和重复支付：同一 paymentRecordId 同一幂等号重复提交返回原结果；不同幂等号重复支付已成功费用返回 409 并携带当前支付和业务对象状态。
+7. 处方 AI 审核旧指纹失效：处方明细变更后，使用旧 `aiReviewRecordId` 确认处方返回 409；AI 失败旁路确认必须填写 `aiBypassReason`，已有降级记录时填写 `degradedAiRecordId`，高风险时填写 `riskHandlingResult`。
+8. 药房发药不可预创建：处方支付成功后药房列表显示待发药，`dispenseRecordId` 可为空；确认发药才创建 `DispenseRecord`。重复发药同一幂等号返回原结果，不同幂等号返回 409。
+9. 退款未闭合阻断归档：存在待处理退款、未关闭 `FAILED_FINAL` 退款或未闭合退药退款时，病案完整性检查返回 `canArchive=false` 和阻断项；`FAILED_FINAL && closedFlag=true` 且有关闭日志后才可作为人工闭合终态。
+10. 病案归档版本冲突：完整性检查通过后任一子流程状态变化，归档接口返回 409 并要求重新检查。
+11. 初诊、诊断或结果版本冲突：expectedVersion 不一致返回 409，前端刷新 `VisitOverview` 和 `AvailableAction` 后再操作。
+12. 多角色越权：账号拥有多个角色但未切换到目标角色时访问目标接口返回 403；token 过期返回 401 并清理登录态。
+
 ## 可裁剪边界
 
 必须保留：
@@ -595,8 +646,8 @@ AI 调用统一交互：
 
 - 挂号费可配置为免支付，但接口保留支付策略字段。
 - 医技和处置可启用自动接收、自动开始。
-- 发票、日结、退药、部分退款可延后。
-- RAG 可先做 MySQL 关键词检索，不引入向量库。
+- 发票、补打、日结、退药、部分退款、质量反馈和 RAG 可延后；延后时不要求第一阶段建对应表，但必须保留支付、处方、发药、AI 记录和病案状态中不冲突的扩展字段。
+- RAG 启用后先做 MySQL 关键词检索，不引入向量库。
 - 真实大模型不可用时使用 `MockAiClient`，但接口和 AI 记录结构保持不变。
 
 不纳入核心实现：
@@ -623,9 +674,10 @@ AI 调用统一交互：
 
 1. 处置管理。
 2. 处方模板。
-3. 退款、退药、发票、日结。
-4. 质量反馈和 AI 采纳统计。
-5. 管理端知识库和 RAG。
+3. 统一退款。
+4. 退药、发票、补打、日结。
+5. 质量反馈和 AI 采纳统计。
+6. 管理端知识库和 RAG。
 
 第三优先级是增强体验：
 
