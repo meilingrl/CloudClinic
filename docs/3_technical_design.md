@@ -1,687 +1,739 @@
-# 东软智慧云脑诊疗平台技术方案（v1）
+# 东软智慧云脑诊疗平台技术方案（v2）
 
-## 方案目标
+## 1. 方案边界
 
-本方案基于 `docs/1_requirements.md` 与 `docs/2_design.md`，面向编码实现阶段确定技术路线。系统采用 Spring Boot 3 + Vue 3 前后端分离、模块化单体、REST API、MySQL 持久化、JWT 认证、Knife4j API 文档和可替换 AI HTTP 服务封装。实现目标是优先跑通可演示门诊闭环，再按课程周期裁剪医技、处置、退款、发票、质量反馈和 RAG 深度。
+本技术方案基于 `/root/work/docs/1_requirements.md` 与 `/root/work/docs/2_design.md`。需求文档是功能范围、角色、交付成果、答辩和非功能要求的规范来源；架构级 OOD 是服务边界、数据所有权、事件协作、核心抽象、接口与部署边界的规范来源。
 
-本方案延续架构设计中的核心约束：`VisitCase` 只作为一次门诊主线索引，挂号、候诊、检查、检验、处置、处方、支付、退款、发药、病历、病案和 AI 调用分别维护独立状态；AI 输出只作为建议、草稿、风险提示或初步报告，必须经过对应角色人工确认后才能进入正式业务记录。
+本方案只确定编码实现前必须明确的技术选型和技术路径，不重复 OOD 中所有 DTO 字段、状态枚举和事件矩阵。编码时以本方案确定的工程技术路线为准，以 `docs/2_design.md` 的接口、状态机、事件 payload、归档资料映射、通知触发矩阵和验收矩阵作为详细契约来源。
 
-编码阶段以本文档作为技术实施路线，以 `docs/2_design.md` 作为领域对象、接口字段、表字段、状态冲突和异常矩阵的详细契约来源。本文档不再重复每个 DTO 和每张表的完整字段，但必须在 REST API、数据库和验收章节给出可执行索引，避免实现者只看到技术路线而找不到详细落点。
+最终交付必须采用实际微服务落地，不以模块化单体替代。已有 `/root/work/medicalhealth/backend` 单体骨架仅作为基础配置和代码风格参考；最终工程应拆分为独立后端服务、独立 schema、独立进程、独立 Knife4j 分组、独立 Outbox/Inbox 和独立 service token audience。
 
-## 技术事实与选型依据
+AI 能力必须经 `ai-service` 统一封装 Spring AI。业务服务不得直接裸 HTTP 调用模型，不得直接依赖模型 provider、Prompt 拼接、Embedding 或 VectorStore 细节。所有 AI 输出只作为建议、草稿、初步报告、风险提示或排班草案，必须经医生、医技人员、药师或管理员确认后才进入正式业务状态。
 
-已确认的外部技术事实如下：
+## 2. 技术事实与版本决策
 
-- Spring Boot 3.5.x 需要 Java 17 及以上，Maven 3.6.3 及以上可作为构建工具；本项目采用 Java 17 + Maven，避免课程环境差异扩大。
-- Spring Boot 官方文档覆盖 Web MVC、SQL、Validation、REST Client、事务等能力，足以支撑模块化单体 REST 后端。
-- Spring Data JPA 提供 Repository、分页、查询方法、审计等能力，适合本项目以实体表和状态查询为主的数据访问方式。
-- Knife4j 对 Spring Boot 3 使用 OpenAPI3，并使用 `knife4j-openapi3-jakarta-spring-boot-starter`；接口注解采用 OpenAPI3 注解体系。
-- Vue 官方对 TypeScript 提供一等支持，Vite 项目开发服务器不做完整类型检查，因此前端需要单独保留 `vue-tsc` 类型检查脚本。
-- Pinia 是 Vue 状态管理库，适合保存登录态、页面缓存、loading、分页和最近一次 AI 调用状态；业务真相仍以后端读模型为准。
-- Vue Router 的导航守卫可用于全局认证和角色路由控制；后端仍负责最终授权。
+### 2.1 已确认技术事实
 
-## 总体技术栈
+- Spring Cloud 官方项目页的兼容矩阵标明：Spring Cloud `2025.0.x` 对应 Spring Boot `3.5.x`，Spring Cloud `2025.1.x` 对应 Spring Boot `4.0.x`。本项目固定 Spring Boot 3，因此不采用 `2025.1.x`。
+- Maven Central 元数据确认：Spring Boot `3.5.15`、Spring Cloud Dependencies `2025.0.3`、Spring AI BOM `1.1.8`、Knife4j OpenAPI3 Jakarta starter `4.5.0` 均已发布。
+- Spring Cloud Gateway 文档把 Gateway Server WebFlux 和 Gateway Server Web MVC 作为不同 starter；Gateway Server WebFlux starter 为 `spring-cloud-starter-gateway-server-webflux`，Gateway Server Web MVC starter 为 `spring-cloud-starter-gateway-server-webmvc`。
+- Spring Cloud Gateway 参考文档首页只明确 Gateway Server WebFlux 与 Gateway Server Web MVC 两类能力，并把 WebSocket、HTTP client、超时、全局过滤器等长连接相关配置放在 WebFlux Gateway 章节；上一版采用 Gateway Server Web MVC 统一透传 WebSocket 的方案缺少可验证依据。
+- Spring AI 文档确认 `ChatClient`、结构化输出、Embedding、VectorStore、ETL、Streaming 能覆盖本项目 Chat、RAG、知识库导入、流式生成和结构化结果解析的技术路径。
 
-后端：
+### 2.2 后端父工程版本
 
-- Java 17。
-- Spring Boot 3.5.x。
-- Spring MVC。
-- Spring Data JPA + Hibernate。
-- MySQL 8.x。
-- Bean Validation。
-- Lombok。
-- Knife4j OpenAPI3 Jakarta starter。
-- JWT：使用 `jjwt` 或 `java-jwt` 均可，项目内统一封装为 `JwtTokenProvider`；推荐 `jjwt-api` + `jjwt-impl` + `jjwt-jackson`。
-- AI HTTP Client：优先使用 Spring Boot 3 自带的 `RestClient`；若课程脚手架已使用 `WebClient`，则统一收敛到 `WebClient`。不得在各业务 Service 中散落 HTTP 调用。
+后端父工程固定以下版本组合：
 
-前端：
+| 项 | 决策 |
+|---|---|
+| JDK | Java 17。禁止使用 Java 21/25 专属 API，保证课程环境可运行。 |
+| Spring Boot | `3.5.15`。所有服务统一继承同一 parent 或 BOM。 |
+| Spring Cloud | `2025.0.3` BOM。原因是该 release train 对应 Spring Boot `3.5.x`。 |
+| Spring AI | `1.1.8` BOM。原因是本项目固定 Spring Boot 3；Spring AI `2.0.0` 只作为未来 Boot 4 升级路线，不进入默认实现。 |
+| API 网关 | `api-gateway` 使用 Spring Cloud Gateway Server WebFlux，依赖 `spring-cloud-starter-gateway-server-webflux`。 |
+| 业务 Web 栈 | 除 `api-gateway` 外，所有业务服务继续使用 Spring MVC，依赖 `spring-boot-starter-web`。 |
+| WebSocket 服务 | `notification-service` 使用 Spring MVC/Servlet WebSocket，依赖 `spring-boot-starter-websocket`；`api-gateway` 本地 `/ws/session-control` 使用 WebFlux WebSocketHandler。 |
+| OpenFeign | 使用 Spring Cloud OpenFeign，由 Spring Cloud BOM 管理版本。 |
+| API 文档 | `knife4j-openapi3-jakarta-spring-boot-starter:4.5.0`。每个服务独立文档，网关聚合。 |
+| 数据库 | MySQL 8.x；测试可用 H2/Testcontainers，但验收数据库必须是 MySQL。 |
+| 迁移 | Flyway，由 Boot BOM 管理；每服务独立 migration。 |
+| 消息 | RabbitMQ topic exchange 为默认传输；HTTP outbox-poller 可作为教学 fallback，但事件信封和 Inbox/Outbox 表结构一致。 |
+| JWT | `jjwt` 0.12.x 或等价 JOSE/JWT 库统一封装在 common 安全模块，用户 token 与 service token 分离。 |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Axios、Vue Router、Pinia、`vue-tsc`。 |
 
-- Vue 3。
-- TypeScript。
-- Vite。
-- Element Plus。
-- Vue Router。
-- Pinia。
-- Axios。
-- `vue-tsc` 做类型检查。
+Spring AI `2.0.0`、Spring Cloud `2025.1.x`、Spring Boot 4.x 不进入本项目默认版本线。若未来升级，必须整体迁移 Boot/Cloud/AI BOM 并重新验证 Gateway、OpenFeign、Knife4j、Spring AI provider starter 和 Java 版本。
 
-部署和运行：
+### 2.3 Maven 收敛规则
 
-- 后端本地运行命令：`mvn spring-boot:run`。
-- 前端本地运行命令：`npm run dev`。
-- 本地联调采用 Vite proxy + 后端 CORS 双保险；生产演示可前端打包后由 Nginx 托管，后端单独 Jar 运行。
+根 `pom.xml` 使用统一 `dependencyManagement` 导入 Spring Cloud BOM 与 Spring AI BOM。所有子服务禁止声明不同 Spring Boot、Spring Cloud、Spring AI 版本。Maven Enforcer 必须开启：
 
-## 后端工程组织
+- `requireJavaVersion=[17,18)`
+- `dependencyConvergence`
+- `requireUpperBoundDeps`
+- 禁止除 `api-gateway` 外的服务引入 `spring-cloud-starter-gateway-*`
+- 禁止除 `api-gateway` 外的服务引入 `spring-boot-starter-webflux`
+- 禁止除 `ai-service` 外的服务引入 Spring AI model、embedding、vector store starter
+- 禁止业务服务直接引入模型 provider SDK 或裸 HTTP model client
 
-后端采用模块化单体，不拆微服务。包结构建议如下：
+`api-gateway` 只引入 Gateway Server WebFlux，不引入 `spring-boot-starter-web` 和 Gateway Server Web MVC。业务服务只引入 Spring MVC，不引入 WebFlux。这个隔离是为了让长连接统一入口可落地，同时保持需求中的 Spring MVC 业务开发模型。
+
+## 3. 工程组织
+
+后端采用 Maven 多模块仓库：
 
 ```text
-com.neusoft.cloudclinic
-  common
-    api
-    exception
-    security
-    config
-    util
-  auth
-  catalog
-  patient
-  registration
-  consultation
-  visit
-  order
-  treatment
-  payment
-  refund
-  medicaltech
-  prescription
-  pharmacy
-  medicalrecord
-  archive
-  ai
-  quality
+backend-services/
+  pom.xml
+  common-lib/
+  api-gateway/
+  auth-service/
+  catalog-service/
+  patient-service/
+  registration-service/
+  outpatient-service/
+  medical-tech-service/
+  treatment-service/
+  prescription-service/
+  billing-service/
+  pharmacy-service/
+  medical-record-service/
+  ai-service/
+  notification-service/
+  ops-service/
 ```
 
-每个业务包内部按 `controller`、`application`、`domain`、`repository`、`dto`、`mapper` 组织。Controller 只做参数校验、认证上下文读取和 DTO 转换；ApplicationService 负责事务和用例编排；领域对象和 Policy 负责状态规则；Repository 只访问本模块主表或明确授权的读查询。
+`common-lib` 只放通用技术组件：统一响应、错误码、traceId、幂等、Outbox/Inbox 基础类型、service token、审计工具、OpenAPI 公共配置、分页 DTO、事件信封和公共安全工具。禁止放业务实体、Repository、跨服务领域对象或状态机。
 
-跨模块调用只允许 ApplicationService 层调用，禁止 Controller 直接调用其他模块 Repository。跨模块写操作必须由调用方应用服务开启事务，并通过被调用模块提供的应用服务方法完成状态推进，例如支付成功后调用挂号、医技、处置或处方模块推进业务状态。
+每个业务服务内部固定分层：
 
-## 后端基础设施决策
+```text
+{service}
+  controller
+  application
+  domain
+  repository
+  infrastructure
+  event
+  dto
+  config
+```
 
-### 统一响应与异常
+- `controller` 只处理 HTTP 边界、参数校验、Knife4j 标注、当前用户解析和 DTO 适配。
+- `application` 负责用例编排、事务边界、幂等记录、跨服务调用、Outbox 写入。
+- `domain` 保存聚合、值对象、状态机 Policy 和业务规则。
+- `repository` 只访问本服务 schema。
+- `infrastructure` 放 Feign client、RabbitMQ publisher/consumer、文件存储、Redis、JWT、外部适配器。
+- `event` 放事件发布、事件消费 handler、Outbox/Inbox 映射和 payload 类型。
 
-所有接口返回 `Result<T>`，至少包含 `code`、`message`、`data`、`traceId`。分页返回 `PageResult<T>`，包含 `records`、`total`、`page`、`size`。
+前端保持单一 Vue 应用，按角色工作台拆路由、API client 和 Pinia store，不拆多个前端工程。所有浏览器请求只访问统一前端域名；由 Nginx 和 `api-gateway` 完成 `/api`、`/ws/notifications`、`/ws/session-control`、SSE 和文档入口的代理。
 
-全局异常处理使用 `@RestControllerAdvice`。异常映射：
+## 4. 微服务职责与数据所有权
 
-- 参数校验失败：400。
-- 未登录或 token 失效：401。
-- 角色不足或越权访问：403。
-- 资源不存在：404。
-- 状态冲突、版本冲突、重复操作：409。
-- AI 服务不可用：优先返回 200 + 降级结构；无法给出降级结果时返回 503。
+服务划分沿用 OOD，不允许实现阶段重新合并事实源：
 
-错误响应必须携带业务错误码和 `traceId`，前端按错误码决定是否刷新概览、跳登录页或允许手动继续。
+| 服务 | 实现重点 |
+|---|---|
+| `api-gateway` | 统一 HTTP/WebSocket/SSE 边界、CORS、JWT 初校验、路由、限流、traceId、REST/SSE/WebSocket 代理、Knife4j 聚合、本地 `/ws/session-control`。只使用 WebFlux Gateway。 |
+| `auth-service` | 账号、JWT、refresh、角色切换、权限点、权限版本、员工绑定导致的 `PermissionChangedEvent`。 |
+| `catalog-service` | 科室、员工/医生档案、排班、药品、检查/检验/处置项目、处方模板、AI 排班草案和正式排班事实。 |
+| `patient-service` | 患者档案、预问诊会话、多轮 AI 追问、分诊结果、预问诊与挂号/就诊绑定、医生摘要授权。 |
+| `registration-service` | 挂号、退号、候诊、叫号、过号、重叫、接诊、队列事件。 |
+| `outpatient-service` | `VisitCase`、初诊、诊断、AI 诊断建议、AI 医嘱建议、检查/检验/处置订单事实源、`VisitOverview`。 |
+| `medical-tech-service` | 检查/检验执行任务、最终结果、结果更正、附件、AI 初步报告复核、影像 AI 分析复核。 |
+| `treatment-service` | 处置执行任务、执行记录、更正、退款后取消、执行中人工处理闭合。 |
+| `prescription-service` | 处方草稿、模板套用记录、AI 审核记录、处方确认、撤回、支付读模型、发药/退药读模型。 |
+| `billing-service` | 收费单、模拟支付、退款、发票、补打/重打、日结、差异调整、支付和退款事实唯一来源。 |
+| `pharmacy-service` | 待发药、配药、发药、未发药取消、已发药退药、模拟库存变动。 |
+| `medical-record-service` | AI 病历草稿、正式病历、病案完整性检查、归档、补充资料。 |
+| `ai-service` | Spring AI、Prompt、RAG、Embedding、VectorStore、AI 记录、流式会话、mock 和降级。 |
+| `notification-service` | `/ws/notifications`、通知落表、已读、游标补拉、topic 展开。 |
+| `ops-service` | 聚合各服务 Outbox/Inbox/死信、重放、跳过、归档死信影响查询。 |
 
-### API 文档
+每个服务使用独立 MySQL schema，例如 `his_auth`、`his_catalog`、`his_patient`。服务间共享只传 id、快照和事件 payload，不共享 JPA 实体，不跨 schema join，不跨服务直接写表。
 
-使用 Knife4j OpenAPI3 Jakarta starter。接口注解采用 `@Tag`、`@Operation`、`@Parameter`、`@Schema`。文档入口保留 `/doc.html`，OpenAPI JSON 使用 `/v3/api-docs`。
+## 5. 网关、实时通道、认证与授权
 
-Knife4j 分组按模块配置：身份、患者、挂号候诊、医生坐诊、医嘱医技、处置、处方药房、收费退款、病历病案、AI、管理端、质量反馈。
+### 5.1 网关最终选型
 
-### 安全与 JWT
+`api-gateway` 最终采用 Spring Cloud Gateway Server WebFlux，而不是 Gateway Server Web MVC。该决策只影响网关服务；其他业务服务继续使用 Spring MVC。
 
-统一登录入口为 `/api/auth/login`，患者兼容入口 `/api/patient/login` 只委托统一登录。JWT claims 至少包含：
+选择 WebFlux Gateway 的原因：
+
+- 需要一个可验证的统一入口同时承载 REST、SSE 和 WebSocket。
+- `/ws/notifications` 是 P0 和最终交付能力，必须可靠代理 WebSocket upgrade、长连接生命周期、心跳和断线重连。
+- `/api/ai/stream-sessions/{id}/events` 是 SSE 长连接，不能被普通阻塞式代理缓冲或提前超时。
+- `/ws/session-control` 是网关本地 WebSocket handler，WebFlux 可在同一网关服务内以 WebSocketHandler 实现。
+
+明确不采用的方案：
+
+- 不使用 Gateway Server Web MVC 代理 WebSocket。上一版方案缺少官方可验证依据，已废弃。
+- 不让业务服务直接暴露给浏览器。Nginx 对外仍只暴露统一前端域名，所有 `/api` 和 `/ws` 都进入 `api-gateway`。
+- 不让 `notification-service` 承载 `/ws/session-control`。权限控制消息仍由 `api-gateway` 本地通道发送。
+
+### 5.2 网关路由归属
+
+REST 和 SSE route：
+
+| 路径 | 目标 |
+|---|---|
+| `/api/auth/**` | `auth-service` |
+| `/api/catalog/**`、`/api/doctor/**` | `catalog-service` |
+| `/api/patient/**`、`/api/triage/**` | `patient-service` |
+| `/api/registrations/**`、`/api/registration/**` | `registration-service` |
+| `/api/outpatient/**` | `outpatient-service` |
+| `/api/medical-tech/**` | `medical-tech-service` |
+| `/api/treatment/**` | `treatment-service` |
+| `/api/prescriptions/**`、`/api/prescription/**` | `prescription-service` |
+| `/api/billing/**` | `billing-service` |
+| `/api/pharmacy/**` | `pharmacy-service` |
+| `/api/medical-records/**`、`/api/medical-record/**`、`/api/case-archives/**` | `medical-record-service` |
+| `/api/ai/**` | `ai-service`，包含 SSE `/api/ai/stream-sessions/{id}/events` |
+| `/api/notifications/**` | `notification-service` |
+| `/api/ops/**` | `ops-service` |
+
+WebSocket route：
+
+| 路径 | 入口归属 | 代理方式 |
+|---|---|---|
+| `/ws/notifications` | `notification-service` | `api-gateway` WebFlux route，目标 URI 使用 `ws://notification-service:8113/ws/notifications`；Nginx 只代理到网关。 |
+| `/ws/session-control` | `api-gateway` 本地 | WebFlux WebSocketHandler，不转发、不落通知表、不进入服务发现。 |
+
+WebSocket route 必须显式优先于普通 `/api` route。`/ws/session-control` 本地 handler 的 mapping 优先级高于任何 gateway route，避免被误转发。
+
+### 5.3 REST、SSE 与 WebSocket 认证
+
+REST 认证：
+
+- 网关校验用户 JWT 签名、过期、tokenVersion、permissionsVersion 和基础角色路由。
+- 下游服务继续做方法级授权和资源归属校验。
+- 网关向下游透传 `Authorization`、`X-Trace-Id`、`X-Account-Id`、`X-Active-Role`、`X-Tenant`、`X-Permissions-Version`；下游不能只信任这些 header，仍需校验 token 或网关签名 header。
+
+SSE 认证：
+
+- 前端创建流式会话时走业务服务或 `ai-service`，返回 `aiStreamSessionId`、`sseUrl`、`streamAccessToken`、`streamStatusUrl`、`finalResultUrl`。
+- 浏览器 EventSource 访问 `/api/ai/stream-sessions/{id}/events?streamAccessToken=...`，读取授权以 `streamAccessToken` 为准。
+- 网关仅做 trace、限流和路径路由，不把普通用户 JWT 当作 SSE 读取授权。
+- `ai-service` 校验 `streamAccessToken` 的 session、owner、scene、businessObject 和只读 scope。
+
+`/ws/notifications` 认证：
+
+- 前端连接 `/ws/notifications?access_token=...`，也允许通过 `Authorization` 或 `Sec-WebSocket-Protocol` 传 token。
+- 网关 WebFlux filter 做初步 JWT 校验、traceId 注入和连接限流；`notification-service` 在握手阶段再次校验 JWT 和账号状态。
+- 网关可把校验后的 `X-Account-Id`、`X-Active-Role`、`X-Tenant`、`X-Trace-Id` 作为握手 header 透传，但通知服务不得只信任 header。
+- 通知服务维护 topic：`user:{id}`、`role:{role}`、`department:{id}`、`visit:{visitCaseId}`，断线后前端使用 REST 补拉。
+
+`/ws/session-control` 认证：
+
+- 由网关本地 handler 校验 JWT 签名、过期、tokenVersion、permissionsVersion、账号状态和 `clientSessionId`。
+- session 绑定到 `accountId + clientSessionId`。
+- 只发送 `AUTH_PERMISSION_REFRESH` 等会话控制消息，不接收业务命令，不写 `NotificationRecord` 或 `NotificationDelivery`。
+- 消息幂等键为 `permission:{roleId}:{permissionsVersion}:{accountId}`。
+
+### 5.4 长连接配置
+
+`api-gateway`：
+
+- Gateway WebFlux route 对 `/ws/notifications` 使用 `ws://` URI。
+- `/api/ai/stream-sessions/*/events` 禁用会修改响应体的 filter，保留 `text/event-stream`。
+- 网关级连接超时默认 5 秒；SSE 和 WebSocket response/read timeout 配置为 30 分钟或更高。
+- 对 SSE route 禁止响应压缩和缓冲，保留 `Cache-Control: no-cache`。
+- 对 WebSocket route 保留 `Upgrade`、`Connection`、`Sec-WebSocket-*` 头。
+
+Nginx：
+
+- `/api/ai/stream-sessions/` 设置 `proxy_buffering off`、`proxy_cache off`、`proxy_read_timeout 1800s`、`proxy_send_timeout 1800s`。
+- `/ws/` 设置 `proxy_http_version 1.1`、`proxy_set_header Upgrade $http_upgrade`、`proxy_set_header Connection "upgrade"`、`proxy_read_timeout 1800s`。
+- `/api` 普通 REST 可使用默认缓冲，但统一传递 `X-Request-Id` 或 `X-Trace-Id`。
+
+Vite dev proxy：
+
+- `/api` 代理到 `http://localhost:8080`。
+- `/ws` 代理到 `ws://localhost:8080` 并设置 `ws: true`。
+
+### 5.5 用户 JWT
+
+`auth-service` 是唯一用户 JWT 签发方。JWT claims 至少包含：
 
 - `accountId`
-- `profileId`
 - `activeRole`
 - `roles`
 - `patientId`
 - `staffId`
 - `departmentId`
+- `profileId`
+- `tenant`
+- `permissionsVersion`
+- `tokenVersion`
 - `expiresAt`
 
-后端使用请求过滤器解析 token，生成 `CurrentUser` 上下文。角色校验放在 Controller 注解或应用服务入口处，业务数据权限仍由应用服务按患者本人、接诊医生、执行人员、药师、收费员或管理员规则校验。
+多角色账号通过 `POST /api/auth/switch-role` 切换角色并获得新 access token 和权限快照。患者只能访问本人数据；医生只能访问接诊、授权科室或被转诊授权的数据；医技、药房、收费、管理员按岗位权限访问对应工作台。
 
-多角色账号通过 `/api/auth/switch-role` 换发 token；前端按 `workspaceEntry` 跳转对应工作台。账号停用后新 token 不签发，已有 token 请求返回 403 并要求前端清理登录态。
+### 5.6 Service Token
 
-### 配置
+服务间调用使用短期 HMAC JWT service token。claims 包含 `iss`、`sub=callerService`、`aud=targetService`、`scope`、`traceId`、`tenant`、`iat`、`exp`，默认 TTL 5 分钟。
 
-`application.yml` 分为 `dev`、`test`、`prod` profile。关键配置：
+Feign 拦截器统一附带：
 
-- 数据库连接与 JPA DDL 策略。
-- JWT 密钥、过期时间。
-- CORS 允许源。
-- AI provider、baseUrl、apiKey、timeout、mockEnabled。
-- RAG enabled、topK、knowledgeBaseVersion。
-- 业务裁剪开关：`registrationFeePolicy`、`autoStartMedicalTechTask`、`autoStartTreatmentTask`、`partialReturnEnabled`、`inventoryCheckEnabled`、`allowPrescriptionAiBypass`。
+- `Authorization: Bearer {serviceToken}`
+- `X-Trace-Id`
+- `X-Caller-Service`
+- `X-Service-Scope`
 
-教学开发阶段 JPA 可用 `ddl-auto=update`，提交演示时必须导出数据库结构文档；若团队有余力，使用 Flyway 管理 DDL 更稳。
+目标服务校验 audience、scope、过期时间和 traceId。scope 采用 `服务.资源.动作`，例如 `billing.charge.create`、`ai.scene.invoke`、`medical-record.draft.ai-final.write`、`notification.publish`。
 
-## JPA 与数据库设计
+## 6. 通用 API、错误模型与兼容入口
 
-### 映射原则
+所有前端接口返回统一结构：
 
-所有独立表统一包含：
-
-- `id`
-- `createdAt`
-- `updatedAt`
-- `createdBy`
-- `updatedBy`
-- `version`
-
-管理类表增加 `enabled`；业务类表使用明确状态字段，不依赖物理删除。JPA 乐观锁使用 `@Version`。审计字段可使用 Spring Data JPA auditing，或在应用服务统一填充。
-
-JPA 关系采用“保留外键 id + 必要的只读关联”策略：
-
-- 写流程以 `xxxId` 为准，避免复杂级联。
-- 不使用跨聚合级联删除。
-- 历史业务展示所需的姓名、科室、药品、项目、价格等保存快照字段。
-- 列表页和概览页使用 Repository 自定义查询或读模型 DTO 聚合，不强行依赖实体图深层加载。
-
-### 表分组
-
-第一阶段必须落库的核心闭环表：
-
-- 身份：`user_accounts`、`role_assignments`。
-- 档案：`patient_profiles`、`staff_profiles`、`departments`、`doctor_schedules`。
-- 预问诊和挂号：`pre_consultation_sessions`、`triage_result_records`、`registrations`、`queue_tickets`、`visit_cases`。
-- 坐诊：`initial_consultation_records`、`diagnosis_records`。
-- 医嘱目录和订单：`examination_items`、`lab_test_items`、`treatment_items`、`examination_orders`、`lab_test_orders`、`treatment_orders`、`ai_order_suggestion_confirmations`。
-- 医技和处置执行：`medical_tech_tasks`、`examination_results`、`lab_test_results`；若第一阶段实现处置独立执行入口，同步落 `treatment_execution_tasks`、`treatment_execution_records`，否则先保留 `treatment_orders` 中的执行状态并在第二阶段补齐任务表。
-- 处方药房：`drug_items`、`prescriptions`、`prescription_items`、`dispense_records`；若第一阶段实现处方模板，补充 `prescription_templates`、`prescription_template_items`。
-- 收费支付：`payment_records`。
-- 病历病案：`medical_record_drafts`、`medical_records`、`case_archives`、`case_archive_supplements`。
-- AI：`ai_interaction_records`。
-
-按功能启用再落库或第二阶段补齐的表：
-
-- 退款：`refund_records`、`refund_operation_logs`。只要启用挂号取消退费、检查/检验/处置退费或退药退款，就必须同时落这两张表，不允许把退款状态分散写入各业务表。
-- 退药：`pharmacy_return_records`。第一阶段只跑通发药时可不建；启用退药时必须和统一退款模型一起实现。
-- 发票和日结：`invoice_records`、`invoice_reprint_records`、`settlement_records`。第一阶段可只在支付响应中返回模拟票据摘要；启用发票页面、补打或日结后再建表。
-- 知识库和 RAG：`knowledge_entries`。若第一阶段只使用 Mock AI 或普通 HTTP AI，可不建；启用 RAG 后再建并记录知识库版本和检索引用。
-- 质量反馈：`quality_feedback_records`。第一阶段可先在 AI 确认记录中保留采纳状态；启用患者评价、AI 采纳率统计或管理端质量页后再建表。
-
-上述裁剪只影响第一阶段是否建表和做页面，不改变字段语义。若某增强能力被启用，字段和关系必须按 `docs/2_design.md` 的“核心表字段与关系设计”落地，不能使用临时 JSON 或散落状态替代。
-
-### 字段级契约索引
-
-字段级契约以 `docs/2_design.md` 的“核心表字段与关系设计”为权威来源。编码时按该章节生成 Entity、DTO、DDL 和索引检查清单，并结合本文的 JPA 映射原则执行：
-
-- 身份、患者、员工、科室、排班字段：见 `departments`、`user_accounts`、`role_assignments`、`patient_profiles`、`staff_profiles`、`doctor_schedules`。
-- 预问诊、挂号、候诊、就诊字段：见 `pre_consultation_sessions`、`triage_result_records`、`registrations`、`queue_tickets`、`visit_cases`。
-- 坐诊、诊断、医嘱、医技和处置字段：见 `initial_consultation_records`、`diagnosis_records`、`examination_orders`、`lab_test_orders`、`treatment_orders`、`medical_tech_tasks`、`treatment_execution_tasks`、结果和执行记录表。
-- 处方、支付、退款、发票、药房字段：见 `drug_items`、处方模板、`prescriptions`、`prescription_items`、`payment_records`、`refund_records`、`refund_operation_logs`、`dispense_records`、`pharmacy_return_records`、发票和日结表。
-- 病历、病案、AI、知识库和质量反馈字段：见 `medical_record_drafts`、`medical_records`、`case_archives`、`case_archive_supplements`、`ai_interaction_records`、`knowledge_entries`、`quality_feedback_records`。
-
-字段清单中的唯一约束、必填性、枚举取值、快照字段和历史保留规则必须同步到 JPA Entity、数据库索引、请求校验和 Knife4j schema。若实现阶段为了课程进度裁剪某表，必须在数据库设计文档中标明“未启用能力”和后续补齐位置。
-
-### 当前有效唯一约束
-
-MySQL 不支持 PostgreSQL 风格的部分唯一索引。当前有效记录唯一约束统一使用 `currentUniqueKey`：
-
-- 当前有效记录写 `ACTIVE`。
-- 历史无效记录写 `NULL`。
-- 唯一索引建立在业务键 + `currentUniqueKey` 上。
-
-适用表包括 `payment_records`、`medical_tech_tasks`、`treatment_execution_tasks`、`dispense_records`、`pharmacy_return_records`、`ai_order_suggestion_confirmations`。例如同一处方最多一个当前有效发药记录，但历史作废或退药记录可保留。
-
-### JSON 字段使用边界
-
-MySQL JSON 字段只用于低频展示和快照：
-
-- AI 原始响应摘要。
-- RAG 检索条目引用。
-- 处方模板明细快照以外的扩展说明。
-- 部分退药明细在可选模式下的明细 JSON。
-
-核心查询字段必须拆列，不把状态、金额、业务 id、角色、时间、当前有效标识放入 JSON。
-
-## 领域状态机落地
-
-状态机不引入额外框架，采用枚举 + Policy + 状态条件更新实现。每个状态变更接口必须校验当前状态、角色、版本号和幂等号。
-
-### VisitCase
-
-`VisitCaseStage` 只表达主进度：`REGISTERED`、`WAITING`、`CONSULTING`、`ORDERS_PENDING_PAYMENT`、`ORDERS_IN_PROGRESS`、`RESULTS_PENDING_REVIEW`、`DIAGNOSIS_CONFIRMED`、`PRESCRIPTION_PENDING_PAYMENT`、`PHARMACY_PENDING`、`MEDICAL_RECORD_PENDING`、`ARCHIVE_READY`、`ARCHIVED`、`CLOSED_CANCELLED`。
-
-页面不得只靠 `VisitCaseStage` 判断按钮可用性，必须读取 `/api/visit/{visitCaseId}/actions`。
-
-### 挂号候诊
-
-默认使用 `RegistrationFeePolicy=PAID_GATE`：
-
-1. 创建挂号：扣减号源，创建 `Registration(PAYMENT_PENDING)` 和 `PaymentRecord(REGISTRATION)`，不创建候诊票和就诊。
-2. 支付成功：同事务创建 `QueueTicket` 和 `VisitCase`，挂号进入 `WAITING`，绑定并冻结预问诊会话。
-3. 叫号：`QueueTicket=CALLED`，`Registration=CALLED`。
-4. 过号：`QueueTicket=PASSED`，`Registration=WAITING`。
-5. 接诊：`QueueTicket=CONSULTING`，`Registration=CONSULTING`，`VisitCase=CONSULTING`。
-
-免挂号费只通过配置切换，不改变接口结构。
-
-### 医嘱、医技和处置
-
-检查、检验、处置订单共用 `ClinicalOrderStatus`。检查和检验支付成功后不长期停留 `PAID`，而是创建 `MedicalTechTask(PENDING)` 并推进订单到 `TASK_CREATED`。
-
-医技任务和处置任务都采用：
-
-```text
-PENDING -> ACCEPTED -> IN_PROGRESS -> COMPLETED
+```json
+{
+  "code": "SUCCESS",
+  "message": "ok",
+  "data": {},
+  "traceId": "trace-id",
+  "timestamp": "2026-06-16T00:00:00Z"
+}
 ```
 
-接收只写 `acceptedAt` 和执行人；开始执行才写 `startedAt` 并进入 `IN_PROGRESS`；AI 初步报告不改变执行状态；保存最终结果或处置记录要求任务已经开始执行。教学简化模式可在保存结果时自动接收和自动开始，但必须补齐审计字段并在响应中标记 `autoStarted=true`。
+错误响应额外包含：
 
-### 处方、支付、药房
-
-处方确认前必须存在与当前明细指纹一致的 AI 审核记录。若 AI 服务降级或课程配置允许跳过，确认接口必须填写：
-
-- `aiBypassReason`
-- 已有失败或降级记录时的 `degradedAiRecordId`
-- 存在可解析风险项或高风险时的 `riskHandlingResult`
-
-医生确认处方成功后不暴露 `DOCTOR_CONFIRMED` 状态，而是同事务创建 `PaymentRecord(PRESCRIPTION)` 并让处方进入 `PAYMENT_PENDING`。患者支付成功后由 `PaymentApplicationService` 将处方推进到 `PAID`；支付成功不预创建发药记录。药房待发药列表按 `PrescriptionStatus=PAID` 派生待发药入口，确认发药时才创建 `DispenseRecord` 并扣减模拟库存。
-
-核心教学范围默认整张退药；部分退药只作为可选配置。退药退款复用原处方支付类型：`PaymentBusinessType=PRESCRIPTION`，并通过 `relatedReturnRecordId` 指向本次 `PharmacyReturnRecord`。
-
-### 退款
-
-退款统一由 `RefundRecord` 表达主事实，由 `RefundOperationLog` 表达每次申请、确认、处理、取消和最终失败关闭操作。`PaymentRecord` 只保存原支付事实、汇总已退金额和当前支付状态。
-
-每个退款阶段都有独立幂等：
-
-- APPLY：`applyIdempotencyKey` 记录在退款主表，同时追加操作日志。
-- CONFIRM、PROCESS、CANCEL、CLOSE_FINAL_FAILURE：以 `refundId + operationType + idempotencyKey` 唯一。
-
-`FAILED_FINAL` 不代表可归档终态。只有 `FAILED_FINAL && closedFlag=true` 且存在关闭操作日志，病案归档才接受该退款作为已人工闭合。
-
-## 应用服务事务边界
-
-事务粒度按用例划分。必须同事务完成的链路：
-
-- 挂号创建：号源扣减、挂号记录、挂号费记录。
-- 挂号支付成功：支付状态、挂号状态、候诊票、就诊、预问诊冻结绑定。
-- 医嘱确认：合理性校验、AI 建议确认记录、订单、费用记录、AI 确认状态、质量反馈。
-- 检查/检验支付成功：支付状态、订单状态、医技任务创建。
-- 处置支付成功：支付状态、订单状态、处置任务创建或直接完成。
-- 处方确认：处方 AI 审核校验、确认审计、处方费用创建、处方状态。
-- 处方支付成功：支付状态、处方状态、就诊概览刷新标记。
-- 发药确认：发药记录、处方状态、库存扣减。
-- 退款处理成功：退款状态、支付汇总、业务对象状态。
-- 病案归档：完整性检查版本、归档记录、VisitCase 归档状态。
-
-AI HTTP 调用不应持有长事务。推荐流程为：先落 `AiInteractionRecord(CALLING)`，事务提交后调用 AI，再在短事务中更新 AI 记录和解析结果。若首期为了简化采用同步调用，也必须避免在持有核心业务行锁时等待外部 AI。
-
-## AI 能力实现路径
-
-### 服务结构
-
-AI 模块提供统一接口：
-
-- `AiApplicationService`
-- `AiClient`
-- `MockAiClient`
-- `HttpAiClient`
-- `PromptTemplateService`
-- `RagRetrievalService`
-- `AiResultParser`
-- `AiInteractionRecordRepository`
-
-业务模块只能调用 `AiApplicationService`，不能直接调用 AI Client。
-
-### AI 场景
-
-`AiScene` 至少包括：
-
-- `TRIAGE`
-- `DIAGNOSTIC_ASSIST`
-- `ORDER_SUGGESTION`
-- `MEDICATION_SUGGESTION`
-- `PRESCRIPTION_REVIEW`
-- `MEDICAL_RECORD_DRAFT`
-- `EXAMINATION_REPORT_ASSIST`
-- `LAB_REPORT_ASSIST`
-- `TECH_REPORT_ASSIST`
-
-所有 AI 请求必须写入 `AiInteractionRecord`，记录场景、业务对象、请求摘要、响应摘要、原始响应引用、Prompt 版本、模型名称、调用状态、解析状态、风险等级、置信度、失败原因、人工确认状态、知识库版本和检索引用快照。
-
-### Provider 策略
-
-配置项 `ai.provider` 支持：
-
-- `mock`：固定规则或示例 JSON 返回，保证主流程可演示。
-- `http`：调用课程或第三方大模型 HTTP API。
-
-`HttpAiClient` 的请求超时建议 15 到 30 秒。超时、限流、网络错误或解析失败时，统一返回降级结果：`degraded=true`、`manualContinue=true`、失败原因分类、`aiRecordId`。前端停止 loading 并允许医生或患者手动继续。
-
-### RAG
-
-轻量 RAG 使用 MySQL `knowledge_entries` 表，不引入向量数据库作为核心依赖。首期检索策略采用分类、标签、科室、关键词和启停版本过滤。后续可替换为向量检索，但 `RagRetrievalService` 对外只返回上下文片段和引用信息。
-
-历史 AI 调用通过 `knowledgeBaseVersion`、`retrievedEntryRefsJson` 和 `ragContextSnapshotRef` 解释当时依据。知识库条目停用只影响新调用，不回写历史 AI 记录。
-
-## REST API 实现策略
-
-接口路径、请求字段、响应字段、状态冲突和权限规则以 `docs/2_design.md` 的接口章节为契约来源；本文不另设第二套命名。Controller 分组：
-
-- `AuthController`
-- `PatientController`
-- `TriageController`
-- `DoctorController`
-- `RegistrationController`
-- `ConsultationController`
-- `VisitController`
-- `OrderController`
-- `TreatmentController`
-- `PaymentController`
-- `RefundController`
-- `MedicalTechController`
-- `PrescriptionController`
-- `PharmacyController`
-- `InvoiceController`
-- `MedicalRecordController`
-- `CaseArchiveController`
-- `AdminCatalogController`
-- `QualityController`
-- `AiController`
-
-DTO 命名使用 `XxxRequest`、`XxxResponse`、`XxxSummaryResponse`、`XxxPageQuery`。请求 DTO 使用 Bean Validation；枚举字段前端传字符串，后端使用枚举绑定并在错误时返回可读提示。
-
-接口 DTO 落地索引：
-
-- 身份和当前用户：`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/switch-role`、`POST /api/auth/logout`；用于 JWT、角色集合、当前激活角色和工作台入口。
-- 患者、预问诊、分诊和挂号：患者注册/登录兼容接口、`POST /api/triage/consult`、`POST /api/registration/create`、挂号列表、取消和支付恢复字段；挂号创建必须支持 `preConsultationSessionId` 与 `triageResultId`。
-- 医生队列和坐诊：`GET /api/doctor/queue`、叫号、过号、重叫、接诊、初诊保存、诊断确认、`GET /api/visit/{visitCaseId}/overview`、`GET /api/visit/{visitCaseId}/actions`。
-- AI 辅助与医嘱确认：`POST /api/ai/diagnostic-assist`、检查/检验/处置创建、AI 建议确认撤销、用药建议、AI 报告和 AI 病历生成接口。
-- 医技和处置：医技任务列表、接收、开始、结果保存、更正；处置任务列表、接收、开始、执行保存和取消/退费。开始执行接口是进入 `IN_PROGRESS` 的唯一显式入口。
-- 处方和药房：处方模板、处方创建、AI 审核、确认、列表、详情、待发药列表、发药确认和退药。处方支付成功后药房列表由 `PrescriptionStatus=PAID` 派生，不预创建发药记录。
-- 支付、退款、发票和日结：费用列表、支付、退款申请、确认、处理、详情、发票列表、发票详情、补打和日结。退款必须使用 `RefundRecord + RefundOperationLog`。
-- 病历病案：病历生成、保存、列表、详情、病案详情、完整性检查、归档和归档后补充。
-- 管理端和质量反馈：基础资料、账号角色、知识库、患者反馈、AI 采纳反馈、管理端质量统计。
-
-每个接口的实现顺序为：先按 `docs/2_design.md` 抽取 Request/Response 字段和错误条件，再按本文的统一响应、异常映射、事务边界、幂等和状态机规则编码。Knife4j schema 必须覆盖核心字段、枚举说明、401/403/409 响应和降级结构；只在代码中存在但文档中不可见的 DTO 视为未完成。
-
-读模型接口必须优先实现：
-
-- `/api/auth/me`
-- `/api/registration/list`
-- `/api/doctor/queue`
-- `/api/visit/{visitCaseId}/overview`
-- `/api/visit/{visitCaseId}/actions`
-- `/api/payment/list`
-- `/api/refunds/{refundId}`
-- `/api/pharmacy/dispense/list`
-- `/api/case-archive/{visitCaseId}`
-
-这些接口保证刷新、换设备、长流程恢复和答辩演示不依赖前端本地状态。
-
-## 前端工程组织
-
-目录结构建议：
-
-```text
-src
-  api
-  assets
-  components
-  layouts
-  router
-  stores
-  types
-  utils
-  views
-    auth
-    patient
-    doctor
-    tech
-    treatment
-    pharmacy
-    cashier
-    admin
+```json
+{
+  "code": "STATE_CONFLICT",
+  "message": "当前状态不允许操作",
+  "traceId": "trace-id",
+  "timestamp": "2026-06-16T00:00:00Z",
+  "error": {
+    "service": "prescription-service",
+    "stage": "confirm",
+    "reason": "AI_REVIEW_REQUIRED",
+    "retryable": false,
+    "requiredAction": "RUN_AI_REVIEW"
+  }
+}
 ```
 
-Element Plus 作为唯一组件库。页面采用角色工作台布局，不做营销型首页。患者端可用窄屏容器模拟手机端；医生、医技、药房、收费和管理端使用 PC 工作台布局。
+通用错误码沿用 OOD：`AUTH_REQUIRED`、`TOKEN_EXPIRED`、`TOKEN_REVOKED`、`PERMISSION_VERSION_EXPIRED`、`ROLE_SWITCH_REQUIRED`、`FORBIDDEN`、`SERVICE_AUTH_REQUIRED`、`SERVICE_SCOPE_DENIED`、`VALIDATION_FAILED`、`NOT_FOUND`、`STATE_CONFLICT`、`IDEMPOTENCY_REPLAY`、`DOWNSTREAM_UNAVAILABLE`、`AI_DEGRADED`、`EVENT_PENDING`。
 
-### 路由
+原始需求中显式给出的兼容入口必须保留整个教学项目周期，例如 `/api/patient/login`、`/api/patient/info`、`/api/doctor/list`、`/api/registration/create`、`/api/triage/consult`、`/api/prescription/check`、`/api/medical-record/generate`。兼容入口只在 Controller/BFF 边界做字段别名和 DTO 同构适配，不复制业务流程，不改变事实源、状态机或事件副作用。
 
-核心路由：
+创建、确认、支付、退款、发药、归档、AI 调用、AI 流式会话、通知请求和排班应用接口必须要求 `Idempotency-Key`。服务端使用 `idempotency_record` 保存业务键、请求 hash、响应快照和过期时间。
 
-- `/login`
-- `/workspace-select`
-- `/patient/register`
-- `/patient/home`
-- `/patient/triage`
-- `/patient/doctors`
-- `/patient/registrations`
-- `/patient/payments`
-- `/patient/refunds`
-- `/patient/treatments`
-- `/patient/prescriptions`
-- `/patient/invoices`
-- `/patient/records`
-- `/patient/quality`
-- `/doctor/queue`
-- `/doctor/visit/:visitCaseId`
-- `/doctor/prescription/:visitCaseId`
-- `/doctor/medical-record/:visitCaseId`
-- `/doctor/cases`
-- `/doctor/templates`
-- `/doctor/quality`
-- `/tech/tasks`
-- `/tech/result/:taskId`
-- `/tech/quality`
-- `/treatment/tasks`
-- `/pharmacy/dispense`
-- `/cashier/refunds`
-- `/cashier/settlement`
-- `/admin/departments`
-- `/admin/staff`
-- `/admin/catalogs`
-- `/admin/templates`
-- `/admin/knowledge`
-- `/admin/settlement`
-- `/admin/quality`
+## 7. 持久化与迁移
 
-路由 meta 包含 `requiresAuth`、`roles`、`workspace`。全局守卫逻辑：
+每个服务使用独立 Flyway migration。命名：
 
-1. 无 token 且访问受保护路由，跳转 `/login`。
-2. 有 token 但未初始化用户，调用 `/api/auth/me`。
-3. 多角色未选择工作台，跳转 `/workspace-select`。
-4. 当前角色不匹配路由，跳转对应工作台或 403 页面。
+```text
+V1_0_0__{service}_schema.sql
+V1_1_0__{service}_seed_demo.sql
+```
 
-后端仍做最终角色校验，前端守卫只负责体验和减少误操作。
+每个服务都必须有以下公共表或等价表：
 
-### Pinia Store
+- `outbox_event`
+- `outbox_delivery`，HTTP poller 模式必须记录订阅方/handler 级投递状态；RabbitMQ 模式也建议保存投递审计
+- `inbox_event`
+- `idempotency_record`
+- `operation_audit`
 
-Store 包括：
+所有业务表统一包含 `id`、`created_at`、`updated_at`、`created_by`、`updated_by`、`version`。JPA 使用 `@Version` 做乐观锁，列表查询通过 DTO 投影或读模型查询，避免跨聚合深层级联。
+
+历史业务记录保存名称、价格、医生、科室、项目、模板版本、药品规格等快照，不依赖当前目录表。JSON 字段只用于 AI raw 摘要、RAG 引用、overlay JSON、扩展快照；状态、金额、业务 id、时间、版本、当前有效标识必须拆列。
+
+## 8. 事件可靠性与 Saga
+
+### 8.1 事件传输
+
+默认使用 RabbitMQ topic exchange：
+
+- exchange：`{domain}.events`
+- routing key：`{domain}.{aggregate}.{action}.v{version}`
+- dead-letter exchange：`{domain}.events.dlx`
+- consumer queue：`{consumer-service}.{event-name}.q`
+
+每个跨服务事件必须使用统一信封：
+
+- `eventId`
+- `eventType`
+- `eventVersion`
+- `producer`
+- `occurredAt`
+- `traceId`
+- `tenant`
+- `operatorId`
+- `operatorRole`
+- `businessType`
+- `businessId`
+- `aggregateVersion`
+- `idempotencyKey`
+- `payload`
+
+业务事务内先写业务表和 `outbox_event`，由 publisher 异步发布。消费者先写 `inbox_event` 去重，再执行业务处理。重复事件按 `eventId` 和业务唯一键跳过；落后版本记录 `SKIPPED_OLD_VERSION`；依赖对象缺失进入重试，耗尽后死信。
+
+### 8.2 必须保持的单源路径
+
+- 挂号费用创建：`registration-service` 同步调用 `billing-service` 创建挂号收费单；`RegistrationCreatedEvent` 不触发建单。
+- 支付事实：只有 `billing-service` 发布 `PaymentSucceededEvent`。
+- 退款事实：只有 `billing-service` 发布 `RefundSucceededEvent`。
+- 处方发药：`billing-service -> PaymentSucceededEvent(PRESCRIPTION) -> prescription-service -> PrescriptionPaidEvent -> pharmacy-service`，药房不直接消费处方支付事件建单。
+- 退药退款建单：`pharmacy-service` 同步调用 `billing-service` 创建 `RefundRecord`；`PharmacyReturnRequestedEvent` 不触发退款建单。
+- AI 高风险通知：只有 `ai-service` 内部通知请求生成器从 `AiHighRiskDetectedEvent` 派生 `NotificationRequestedEvent(AI_HIGH_RISK)`。
+- 权限变化：`PermissionChangedEvent` 只用于权限缓存和 `/ws/session-control` 控制消息，不进入普通通知表。
+
+### 8.3 P0 必测事件
+
+P0 最小联调必须断言以下事件出现在 Outbox/Inbox 并成功消费：`RegistrationCreatedEvent`、`ChargeBillCreatedEvent`、`PaymentSucceededEvent`、`RegistrationPaidEvent`、`VisitCaseCreatedEvent`、`QueueChangedEvent`、`MedicalOrderConfirmedEvent`、`MedicalTechTaskCreatedEvent`、`MedicalTechTaskCompletedEvent`、`TreatmentTaskCreatedEvent`、`TreatmentCompletedEvent`、`PrescriptionConfirmedEvent`、`PrescriptionPaidEvent`、`DispenseCompletedEvent`、`AiStreamCompletedEvent(MEDICAL_RECORD_DRAFT)`、`CaseArchivedEvent`、`NotificationRequestedEvent`、`PermissionChangedEvent`。
+
+## 9. Spring AI、RAG 与流式实现
+
+### 9.1 `ai-service` 内部结构
+
+`ai-service` 内部拆为：
+
+- `scenario`：`TRIAGE`、`PRE_CONSULTATION_CHAT`、`DIAGNOSTIC_ASSIST`、`ORDER_SUGGESTION`、`PRESCRIPTION_REVIEW`、`MEDICAL_RECORD_DRAFT`、`EXAMINATION_REPORT_ASSIST`、`LAB_REPORT_ASSIST`、`IMAGE_ANALYSIS`、`SCHEDULE_SUGGESTION`
+- `prompt`：Prompt 模板、版本、发布、回滚、禁用、变量校验和输出 schema
+- `rag`：知识库、chunk、EmbeddingJob、检索、引用快照
+- `model`：Spring AI `ChatClient`、`ChatModel`、mock adapter、provider 配置
+- `streaming`：`AiStreamSession`、`AiStreamFragment`、SSE、取消、read-token、final-result
+- `record`：`AiInteractionRecord`、风险、解析状态、降级、人工确认状态
+- `notification`：AI 高风险通知请求生成器
+
+业务服务只能调用场景 API 或 Feign client，不依赖 `ChatClient`、`EmbeddingModel`、`VectorStore`。
+
+### 9.2 AI 场景落库规则
+
+每次 AI 调用必须写 `AiInteractionRecord`，保存 scene、业务对象、请求摘要、响应摘要、raw 引用、Prompt 版本、模型配置、RAG 命中、流式状态、解析状态、风险等级、降级状态和人工确认状态。
+
+`MEDICATION_SUGGESTION` 不作为独立公开场景。用药建议固定为 `PRESCRIPTION_REVIEW.medicationSuggestions` 结构化字段，随 `PrescriptionAiReviewRecord` 的审核状态、确认绑定和病案归档引用闭合。
+
+### 9.3 非流式调用
+
+非流式调用通过 `POST /api/ai/scenes/{scene}/invoke` 或业务服务 Feign 封装完成。调用流程：
+
+1. 业务服务准备输入快照和授权上下文。
+2. `ai-service` 加载已发布 Prompt 模板和模型配置。
+3. 按场景执行 RAG 检索并保存 `ragRefs`。
+4. 使用 Spring AI `ChatClient` 或 `ChatModel` 调用模型。
+5. 使用 Spring AI 结构化输出或项目 JSON schema 校验解析结果。
+6. 写 `AiInteractionRecord`，返回 `aiRecordId`、`parsedResult`、`ragRefs`、`riskLevel`、`degraded`。
+
+模型不可用、超时或限流时，允许按场景启用 mock/degraded 结果，但必须记录 `degraded=true`、错误摘要和人工确认要求。
+
+### 9.4 流式调用
+
+流式创建接口返回统一字段：
+
+- `aiStreamSessionId`
+- `aiRecordId`
+- `sseUrl=/api/ai/stream-sessions/{id}/events`
+- `streamAccessToken`
+- `streamStatusUrl=/api/ai/stream-sessions/{id}`
+- `finalResultUrl=/api/ai/stream-sessions/{id}/final-result`
+
+SSE 规则：
+
+- `sequence` 从 1 递增，SSE `id` 等于 sequence。
+- 客户端断线重连时优先传 `Last-Event-ID`，服务端从下一 sequence 继续发送。
+- `final`、`error`、`cancelled` 后必须发送 `done`。
+- 完成终态为 `COMPLETED` 或 `DEGRADED_COMPLETED`；取消为 `CANCELLED`；错误为 `FAILED`。
+
+`AiStreamCompletedEvent` 由 `ai-service` 发布。业务服务消费 completion 后只写回建议、草稿、审核记录、AI 消息或影像分析记录，不自动推进正式医疗状态。各场景幂等键固定：
+
+| 场景 | 写回服务 | 幂等键 |
+|---|---|---|
+| `PRE_CONSULTATION_CHAT` | `patient-service` | `preConsultationChat:{messageId}:{sessionId}:final:{finalVersion}` |
+| `TRIAGE` | `patient-service` | `triage:{sessionId}:{aiStreamSessionId}:final:{finalVersion}` |
+| `DIAGNOSTIC_ASSIST` | `outpatient-service` | `diagnosisSuggestion:{diagnosisSuggestionId}:{sessionId}:final:{finalVersion}` |
+| `ORDER_SUGGESTION` | `outpatient-service` | `orderSuggestion:{orderSuggestionId}:{sessionId}:final:{finalVersion}` |
+| `PRESCRIPTION_REVIEW` | `prescription-service` | `prescriptionAiReview:{reviewRecordId}:{sessionId}:final:{finalVersion}` |
+| `MEDICAL_RECORD_DRAFT` | `medical-record-service` | `medicalRecordDraft:{draftId}:{sessionId}:final:{finalVersion}` |
+| `EXAMINATION_REPORT_ASSIST`、`LAB_REPORT_ASSIST` | `medical-tech-service` | `aiPreReport:{reportId}:{sessionId}:final:{finalVersion}` |
+| `IMAGE_ANALYSIS` | `medical-tech-service` | `imageAnalysis:{analysisId}:{sessionId}:final:{finalVersion}` |
+| `SCHEDULE_SUGGESTION` | `catalog-service` | `scheduleSuggestion:{draftId}:{sessionId}:final:{finalVersion}` |
+
+读取 token 过期后，前端调用 `POST /api/ai/stream-sessions/{id}/read-token` 续签。该接口只签发短期读取 token，不创建新会话，不推进业务状态。
+
+### 9.5 RAG 与知识库
+
+RAG 链路由 `KnowledgeDocument`、`KnowledgeChunk`、`EmbeddingJob`、`VectorIndexMetadata` 和 `VectorStore` 组成。P0 可使用 mock 或 SimpleVectorStore；最终完整交付默认使用 Redis VectorStore，MySQL 保存知识库、chunk、EmbeddingJob 和索引元数据。
+
+知识库内容包括科室知识、常见病知识、药品说明、处方模板说明、处置项目说明、检查项目说明和检验项目说明。分诊、辅助诊断、处方审核、病历生成、影像说明和排班建议都应记录 RAG 命中引用，便于答辩说明 AI 输出依据。
+
+## 10. 核心业务实现路径
+
+### 10.1 患者预问诊、分诊、挂号
+
+`patient-service` 负责 `PreConsultationSession` 和 `PreConsultationMessage`。预问诊支持多轮 AI 追问，AI final 必须作为普通会话消息落库，不能只停留在流式片段或 AI raw 记录中。
+
+会话状态固定为 `CREATED`、`COLLECTING`、`AI_CHAT_RUNNING`、`TRIAGE_READY`、`TRIAGE_RUNNING`、`TRIAGE_COMPLETED`、`DEGRADED_COMPLETED`、`BOUND_REGISTRATION`、`BOUND_VISIT`、`CLOSED`。
+
+患者挂号时携带 `preConsultationSessionId` 和可选 `triageResultId`。`registration-service` 校验排班快照并创建挂号，随后同步调用 `billing-service` 创建挂号收费单。支付成功后，`registration-service` 创建候诊票并发布 `RegistrationPaidEvent`，`outpatient-service` 消费该事件创建 `VisitCase`。
+
+### 10.2 医生坐诊、AI 诊断与医嘱
+
+候诊票写入唯一归属 `registration-service`。若保留 outpatient 前端入口，只能作为 BFF 以 service token 调用队列接口，不在本地写 `QueueTicket`。
+
+医生保存初诊后，可调用：
+
+- `POST /api/outpatient/visits/{visitCaseId}/ai-diagnosis`
+- `POST /api/outpatient/visits/{visitCaseId}/ai-order-suggestions`
+
+AI 结果先保存为 `DiagnosisSuggestion` 或 `OrderSuggestion`。正式诊断由 `POST /api/outpatient/diagnoses/confirm` 创建；正式检查、检验、处置医嘱由 `POST /api/outpatient/orders` 和 `/confirm` 创建。AI 建议不得直接发布 `MedicalOrderConfirmedEvent`。
+
+### 10.3 检查、检验、处置
+
+检查、检验和处置订单事实源属于 `outpatient-service`。`MedicalOrderConfirmedEvent` 由门诊服务发布，payload 用 `orderType` 区分 `EXAMINATION`、`LAB_TEST`、`TREATMENT`。
+
+检查/检验支付成功后，`medical-tech-service` 创建 `MedicalTechTask`。医技人员可调用 AI 初步报告或影像 AI 分析；AI 结果必须经过复核后才能生成结果草稿或写入最终结果。
+
+处置支付成功后，`treatment-service` 创建 `TreatmentExecutionTask`。P0 执行路径固定为 `accept -> start -> complete`，完成后发布 `TreatmentCompletedEvent`。退款取消、执行记录更正、执行中人工处理闭合进入完整交付范围。
+
+### 10.4 处方、处方模板、药房
+
+处方模板归属 `catalog-service`，处方草稿、审核和确认归属 `prescription-service`。医生可从公共、科室或个人模板生成处方草稿，套用记录保存 `PrescriptionTemplateApplication`。
+
+处方确认前必须存在与当前处方版本匹配的 `PrescriptionAiReviewRecord(reviewStatus=READY_FOR_CONFIRM)`。P0 默认不启用人工 AI 旁路；缺少审核记录、审核记录不存在、版本不匹配、旧记录已 `SUPERSEDED` 时确认接口返回 `AI_REVIEW_REQUIRED` 或等价业务错误。
+
+处方支付后的唯一发药路径为：
+
+```text
+billing-service
+  -> PaymentSucceededEvent(businessType=PRESCRIPTION)
+  -> prescription-service 更新支付读模型
+  -> PrescriptionPaidEvent
+  -> pharmacy-service 创建 DispenseRecord
+```
+
+药房只消费 `PrescriptionPaidEvent` 创建待发药记录，不直接消费处方支付的 `PaymentSucceededEvent` 建单。
+
+### 10.5 病历、病案与归档
+
+AI 病历生成先创建或复用 `MedicalRecordDraft(AI_GENERATING)`。流式 final 由 `medical-record-service` 消费 `AiStreamCompletedEvent(scene=MEDICAL_RECORD_DRAFT)` 幂等写回草稿。医生编辑并确认后，才保存 `MedicalRecord(CONFIRMED)`。
+
+病案归档正式动作必须对 blocking 资料实时调用事实源服务校验。未完成支付、退款处理中、检查/检验结果未完成、处置未执行、处方未发药或正式病历缺失是 blocking；通知失败、AI 降级、RAG 未命中是 warning，可由医生确认后归档。
+
+### 10.6 收费、退款、发票、日结
+
+`billing-service` 是支付、退款、发票、日结唯一事实源。支付成功事件 payload 必须区分 `REGISTRATION`、`EXAMINATION`、`LAB_TEST`、`TREATMENT`、`PRESCRIPTION`。
+
+发票可配置自动生成或手动生成。日结只汇总已完成支付和已处理退款，不修改支付事实。日结锁定后禁止静默改写已锁定汇总；跨日退款、补打、差异调整按 OOD 的 `SettlementAdjustment` 规则处理。
+
+退款成功、退款驳回、退款失败人工关闭都通过 `billing-service` 事件表达，业务服务只消费事实更新本地读模型或推进人工处理。
+
+## 11. 通知与 WebSocket
+
+通知统一落在 `notification-service`。业务服务不直接维护 WebSocket session，而是发布 `NotificationRequestedEvent` 或被通知服务订阅的业务事件。`NotificationRequestedEvent` 必须满足来源 XOR：
+
+- 事件来源：必须包含 `sourceEventId`、`sourceEventType`、`sourceService`，不得包含 `sourceActionId/sourceCommandId`。
+- 动作来源：必须包含 `sourceService` 和 `sourceActionId` 或 `sourceCommandId`，不得包含 `sourceEventId/sourceEventType`。
+
+`notification-service` 按 producer 矩阵校验 `notificationType` 的合法 producer。`AI_HIGH_RISK` 只能由 `ai-service` 发布；`CASE_ARCHIVE_READY` 只能由 `medical-record-service` 发布；`AI_SCHEDULE_DRAFT_COMPLETED` 只能由 `catalog-service` 发布；`MEDICAL_RECORD_DRAFT_COMPLETED` 只能由 `medical-record-service` 发布；`IMAGE_ANALYSIS_COMPLETED` 只能由 `medical-tech-service` 发布。
+
+普通业务通知走 `/ws/notifications`：
+
+- Nginx `/ws/notifications` -> `api-gateway` -> `notification-service`
+- 握手校验 JWT
+- 心跳默认 30 秒
+- 断线后前端用 `/api/notifications/pull` 按 cursor 补拉
+- 已读状态按用户维度保存
+
+权限控制消息走 `/ws/session-control`：
+
+- Nginx `/ws/session-control` -> `api-gateway` 本地 handler
+- 只发送会话控制消息，不落通知表
+- 前端收到 `AUTH_PERMISSION_REFRESH` 后调用 `GET /api/auth/me` 或 `GET /api/auth/permissions` 刷新权限，必要时 refresh token
+
+AI 流式完成默认不生成普通通知。只有 OOD 的 AI completion 通知子矩阵列明的 `MEDICAL_RECORD_DRAFT`、`IMAGE_ANALYSIS`、`SCHEDULE_SUGGESTION` 可在业务服务完成本地 final 写回后显式发布 `NotificationRequestedEvent`。
+
+## 12. 前端实现策略
+
+前端部署为单一 Vue 3 应用。路由按角色工作台组织：
+
+- 患者端：预问诊、挂号、候诊、缴费、处方、取药、电子病历、通知
+- 医生端：队列、就诊工作台、预问诊摘要、AI 辅助、医嘱确认、处方、病历、病案
+- 医技端：检查检验任务、AI 初步报告、影像分析叠加展示、结果录入
+- 处置端：处置待办、接收、执行记录、退款取消提示
+- 药房端：待发药、发药、退药
+- 收费员端：费用、退款、发票、日结
+- 管理端：基础资料、角色权限、Prompt 模板、知识库、AI 排班、质量统计
+
+Pinia stores：
 
 - `authStore`
+- `permissionStore`
+- `sessionControlStore`
+- `notificationStore`
+- `aiStore`
 - `patientStore`
+- `preConsultationStore`
 - `registrationStore`
 - `visitStore`
 - `orderStore`
+- `medicalTechStore`
 - `treatmentStore`
-- `paymentStore`
-- `refundStore`
 - `prescriptionStore`
+- `billingStore`
+- `pharmacyStore`
 - `medicalRecordStore`
 - `caseArchiveStore`
-- `invoiceStore`
-- `aiStore`
 - `catalogStore`
-- `qualityStore`
-- `notificationStore`
+- `scheduleStore`
 
-Store 只缓存页面数据、loading、错误、分页、当前选中对象和最近一次 AI 调用状态。刷新页面后必须从 API 恢复。禁止前端自行推断跨模块状态，例如是否可发药、是否可归档、是否可退款必须读取后端 `AvailableAction`。
+Store 只缓存 UI 状态和读模型，不作为业务事实源。
 
-### API Client
+`aiStore` 维护 `aiStreamSessionId`、`aiRecordId`、片段、citation、partial-json、final、error、cancelled、degraded、lastSequence、lastEventId、`streamAccessToken` 和 `tokenExpiresAt`。页面恢复时先从业务详情拿恢复锚点；token 缺失或过期时调用 read-token；发现缺号时先补拉 fragments，再重连 SSE。
 
-Axios 实例统一封装：
+`notificationStore` 维护 `/ws/notifications` 连接、心跳、未读数、最近通知、断线状态和补拉游标。收到通知后只刷新后端读模型，不在前端推断跨服务状态。
 
-- 请求拦截器写入 `Authorization: Bearer <token>`。
-- 响应拦截器展开 `Result<T>`。
-- 401 清理登录态并跳转登录。
-- 403 显示无权限。
-- 409 显示“状态已变化”，并触发当前页面刷新概览或列表。
-- AI 降级响应不作为异常弹出，而在业务区域展示可手动继续提示。
+`sessionControlStore` 维护 `/ws/session-control` 连接、心跳、重连退避、最后处理的 `messageId/dedupeKey` 和最后已知 `permissionsVersion/tokenVersion`。登录、refresh、角色切换后建连；logout、refresh 失败、账号切换时主动关闭。
 
-API 模块按后端分组：`authApi`、`patientApi`、`doctorApi`、`registrationApi`、`triageApi`、`consultationApi`、`visitApi`、`orderApi`、`treatmentApi`、`paymentApi`、`refundApi`、`invoiceApi`、`medicalTechApi`、`prescriptionApi`、`pharmacyApi`、`medicalRecordApi`、`caseArchiveApi`、`adminCatalogApi`、`aiApi`、`qualityApi`。
+## 13. 并发与一致性
 
-### 页面实现顺序
+服务内使用数据库唯一约束、乐观锁版本号和状态条件更新控制并发。号源扣减、叫号当前票、支付状态推进、医技任务接收、处置任务接收、处方确认、发药确认、发票号生成、日结生成和排班应用都必须具备唯一约束或状态条件更新。
 
-第一阶段闭环页面：
+跨服务并发通过事件版本和幂等键控制。相同业务对象的重复事件不会重复创建任务、通知、费用或读模型。前端收到 409 后重新拉取 `VisitOverview` 或对应详情，不自行合并状态。
 
-1. 登录和工作台选择。
-2. 患者注册、AI 分诊、医生列表、挂号、挂号支付、候诊记录。
-3. 医生队列、叫号、接诊、初诊保存、诊断确认。
-4. AI 辅助诊断和医嘱建议，医生确认检查、检验、处置。
-5. 患者费用列表和模拟支付。
-6. 医技任务接收、开始、AI 初步报告、结果保存。
-7. 医生查看结果、开处方、AI 审核、确认处方。
-8. 患者处方支付，药房待发药和确认发药。
-9. AI 病历生成、医生保存、病案检查和归档。
+WebSocket 会话是运行时状态，不作为业务事实。SSE 流式输出按 sequence 排序，前端发现缺号时请求片段补拉、最终结果或重新连接，不拼接未知片段。
 
-第二阶段增强页面：
+## 14. 安全、隐私与审计
 
-- 退费退款。
-- 退药。
-- 发票和补打。
-- 日结。
-- 处方模板维护。
-- 处置执行人员独立入口。
-- 质量反馈和 AI 采纳率统计。
-- 管理端知识库和 RAG 配置。
+患者只能读取本人资料、挂号、费用、处方、发药和已确认病历。医生只能读取本人接诊或授权科室数据。医技、药房、收费、管理员按角色、岗位和 service scope 授权。
 
-## 前端交互策略
+AI raw 文本、Prompt 输入、RAG 命中和病历内容按最小可见原则返回。患者默认不读取模型 raw 文本；医生和管理员读取 raw 引用时必须经过业务授权和审计。
 
-长流程页面进入时必须先调用 `/api/visit/{visitCaseId}/overview` 和 `/api/visit/{visitCaseId}/actions`。按钮禁用原因由后端返回，前端只展示。
+所有关键操作写 `operation_audit`：登录、角色切换、权限变更、挂号、退号、支付、退款、医嘱确认、处方确认、发药、退药、病历确认、病案归档、AI 调用、Prompt 发布、知识库导入、排班应用、事件重放和人工跳过。
 
-AI 调用统一交互：
+密钥通过环境变量注入：`JWT_SIGNING_SECRET`、`SERVICE_TOKEN_SECRET`、模型 API key、数据库密码、RabbitMQ 密码、MinIO 密钥。禁止写入代码仓库。
 
-- 点击后按钮 loading。
-- 超时或失败显示降级提示。
-- 降级后保留手工录入或手工确认入口。
-- 返回 AI 建议时展示人工确认状态。
-- 医生修改、拒绝或人工覆盖 AI 建议时要求填写原因。
+## 15. 部署方案
 
-医技和处置任务按钮按状态展示：
+### 15.1 Docker Compose 服务清单
 
-- `PENDING`：接收。
-- `ACCEPTED`：开始执行。
-- `IN_PROGRESS`：保存结果或执行记录。
-- `COMPLETED`：查看详情或更正。
+本地联调最小服务包括：
 
-退款详情页必须展示 `RefundOperationLog` 流转，不只展示退款主状态。
+- `mysql`
+- `redis`
+- `rabbitmq` 或教学版 outbox-poller
+- `minio` 或本地文件服务
+- 可选向量库
+- `auth-service`
+- `catalog-service`
+- `patient-service`
+- `registration-service`
+- `outpatient-service`
+- `medical-tech-service`
+- `treatment-service`
+- `prescription-service`
+- `billing-service`
+- `pharmacy-service`
+- `medical-record-service`
+- `ai-service`
+- `notification-service`
+- `ops-service`
+- `api-gateway`
+- `frontend-nginx`
 
-## 并发、幂等和一致性
+默认端口：
 
-后端所有写接口都需要幂等号，前端生成 UUID 并在重试时复用。重点接口：
+| 服务 | 端口 |
+|---|---:|
+| gateway | 8080 |
+| auth | 8101 |
+| catalog | 8102 |
+| patient | 8103 |
+| registration | 8104 |
+| outpatient | 8105 |
+| medical-tech | 8106 |
+| treatment | 8107 |
+| prescription | 8108 |
+| billing | 8109 |
+| pharmacy | 8110 |
+| medical-record | 8111 |
+| ai | 8112 |
+| notification | 8113 |
+| ops | 8114 |
+| frontend dev | 5173 |
 
-- 挂号创建、取消。
-- 支付。
-- 叫号、过号、重叫、接诊。
-- 初诊保存、诊断确认。
-- 医嘱确认、AI 建议确认撤销。
-- 医技任务接收、开始、结果保存。
-- 处置任务接收、开始、执行保存。
-- 处方创建、AI 审核、确认。
-- 发药、退药。
-- 退款申请、确认、处理、关闭。
-- 病案归档。
+### 15.2 Nginx 入口
 
-并发控制组合：
+演示和生产类部署中，浏览器只访问 `frontend-nginx` 所在域名：
 
-- JPA `@Version`。
-- 数据库唯一约束。
-- 状态条件更新。
-- 幂等号唯一约束。
-- 事务内重新读取当前状态。
+- `/` 托管 Vue 静态资源
+- `/api/` 代理到 `api-gateway:8080`
+- `/api/ai/stream-sessions/` 仍代理到 `api-gateway:8080`，但关闭 buffering 并延长 read timeout
+- `/ws/notifications` 代理到 `api-gateway:8080`
+- `/ws/session-control` 代理到 `api-gateway:8080`
 
-号源扣减使用条件更新：仅当 `remainingQuota > 0` 且排班启用时扣减。候诊号使用 `queueDate + doctorId + queueNo` 唯一约束兜底。医生当前叫号或接诊票使用医生维度状态查询和状态条件更新保证同一医生同日只有一个当前票。
+不允许 Nginx 直接把 `/ws/notifications` 暴露到 `notification-service`，否则会绕过网关统一 trace、限流和入口安全策略。`notification-service` 只在 Compose 内网可见。
 
-## 测试与验证方案
+### 15.3 Profiles
 
-后端测试：
+- `dev`：本地 MySQL/RabbitMQ/Redis，mock AI 可开。
+- `mock-ai`：真实业务状态和事件，模型内容由 mock adapter 生成。
+- `demo`：Docker Compose 完整演示。
+- `prod-like`：关闭 ddl-auto，启用 Flyway，限制调试端点，使用真实模型或课程代理。
 
-- Policy 单元测试：挂号、队列、医嘱、任务、处方、支付、退款、发药、归档状态转换。
-- ApplicationService 集成测试：使用 H2 可覆盖基础逻辑，但涉及 MySQL JSON、唯一约束和事务并发的场景必须用 MySQL 或 Testcontainers。
-- Controller 测试：认证、角色、参数校验、统一错误码。
-- AI 模块测试：mock provider、超时、解析失败、降级结构。
+每个服务暴露 `/actuator/health`。网关健康检查聚合下游状态。联调前检查 MySQL schema、消息队列、AI mock profile、Prompt 模板和知识库种子是否就绪。
 
-前端测试：
+## 16. 测试与验收
 
-- `npm run type-check` 使用 `vue-tsc`。
-- 核心 API client 单元测试。
-- 路由守卫测试。
-- 关键页面手工联调：登录、挂号、支付、医生队列、医技任务、处方、药房、病历归档。
+测试分层：
 
-联调验收主线：
+- 单元测试：状态机 Policy、幂等、金额计算、权限判断、Notification XOR、AI 结构化解析。
+- Repository 测试：唯一约束、乐观锁、分页和状态筛选。
+- 服务集成测试：Feign service token、Outbox/Inbox、RabbitMQ 消费、Flyway migration。
+- Gateway 集成测试：REST route、SSE 透传、WebSocket upgrade、`/ws/session-control` 本地 handler、JWT 初校验、traceId 透传。
+- API 契约测试：Knife4j 分组、必填字段、错误码、幂等重放、兼容入口。
+- 前端测试：Axios refresh、路由守卫、SSE 重连、read-token 续签、WebSocket 补拉、按钮 `availableActions`。
+- E2E 脚本：按 P0 和最终完整验收矩阵执行。
 
-1. 患者注册登录。
-2. AI 预问诊与分诊。
-3. 挂号并模拟支付。
-4. 医生叫号接诊并保存初诊。
-5. AI 辅助诊断和医嘱建议。
-6. 医生确认检查、检验或处置。
-7. 患者支付相关费用。
-8. 医技执行并回流结果。
-9. 医生确诊并开处方。
-10. AI 处方审核。
-11. 患者支付处方。
-12. 药房发药。
-13. AI 生成病历，医生保存。
-14. 病案完整性检查和归档。
+P0 必须完整跑通：
 
-最小异常验收清单：
+1. 患者登录、资料读取、预问诊和 AI 分诊。
+2. 挂号、同步建挂号收费单、支付、候诊、叫号、接诊、VisitCase 创建。
+3. 医生确认一个检查或检验医嘱并完成医技任务。
+4. 医生确认一个处置医嘱，并按 `accept -> start -> complete` 完成处置任务。
+5. 创建处方草稿，调用 AI 审核，确认处方时传入当前版本匹配的 `aiReviewRecordId`，并验证缺失或无效审核记录被拒绝。
+6. 处方支付后经 `PrescriptionPaidEvent` 创建药房待发药并完成发药。
+7. AI 病历流式 final 写回草稿，医生保存正式病历。
+8. 病案检查达到 `READY`，确认 warning 后归档并断言 `CaseArchivedEvent`。
+9. 通过 mock 高风险 AI 或病案可归档提醒触发 `NotificationRequestedEvent`，验证来源 XOR 和通知落表/补拉。
+10. 执行真实权限变更或员工账号绑定/停用，断言 `PermissionChangedEvent`、`permissionsVersion` 递增和旧 token/权限刷新行为，不生成普通通知。
+11. 验证入口层：`/ws/notifications` WebSocket 经网关成功 upgrade 并能收到或补拉通知；`/ws/session-control` 经网关本地 handler 收到权限刷新控制消息；`/api/ai/stream-sessions/{id}/events` 能持续接收 SSE、断线后用 `Last-Event-ID` 或 fragments 补拉。
 
-1. AI 分诊或诊断辅助超时：`AiInteractionRecord` 写入失败或降级状态，接口返回 `degraded=true` 和 `manualContinue=true`，前端停止 loading，患者或医生可手动继续。
-2. 未支付挂号不进医生队列：创建挂号后未支付时不得生成 `QueueTicket` 和 `VisitCase`；医生队列不可见；支付成功后才生成候诊票和就诊。
-3. 队列过号和重叫：已叫号患者可过号，`QueueTicket=PASSED` 且 `Registration=WAITING`；默认叫号不自动选中过号票，医生显式重叫后回到 `CALLED`。
-4. 医技任务未开始不能保存结果：`PENDING` 或 `ACCEPTED` 任务保存结果返回 409；启用自动开始配置时必须补齐 `acceptedAt`、`startedAt` 并返回 `autoStarted=true`。
-5. 处置任务未开始不能保存执行记录：规则与医技一致；已开始或已完成的处置不能走普通未执行退款。
-6. 支付幂等和重复支付：同一 paymentRecordId 同一幂等号重复提交返回原结果；不同幂等号重复支付已成功费用返回 409 并携带当前支付和业务对象状态。
-7. 处方 AI 审核旧指纹失效：处方明细变更后，使用旧 `aiReviewRecordId` 确认处方返回 409；AI 失败旁路确认必须填写 `aiBypassReason`，已有降级记录时填写 `degradedAiRecordId`，高风险时填写 `riskHandlingResult`。
-8. 药房发药不可预创建：处方支付成功后药房列表显示待发药，`dispenseRecordId` 可为空；确认发药才创建 `DispenseRecord`。重复发药同一幂等号返回原结果，不同幂等号返回 409。
-9. 退款未闭合阻断归档：存在待处理退款、未关闭 `FAILED_FINAL` 退款或未闭合退药退款时，病案完整性检查返回 `canArchive=false` 和阻断项；`FAILED_FINAL && closedFlag=true` 且有关闭日志后才可作为人工闭合终态。
-10. 病案归档版本冲突：完整性检查通过后任一子流程状态变化，归档接口返回 409 并要求重新检查。
-11. 初诊、诊断或结果版本冲突：expectedVersion 不一致返回 409，前端刷新 `VisitOverview` 和 `AvailableAction` 后再操作。
-12. 多角色越权：账号拥有多个角色但未切换到目标角色时访问目标接口返回 403；token 过期返回 401 并清理登录态。
+最终完整交付还必须覆盖 Prompt/RAG、医技 AI 初步报告、影像 AI overlay、AI 排班、退款、退药、发票、日结、运维死信、归档 blocking/warning/补充和通知矩阵负例。
 
-## 可裁剪边界
+## 17. 实施里程碑
 
-必须保留：
+| 阶段 | 技术目标 |
+|---|---|
+| 第一阶段 | 所有服务独立启动、schema、health、Knife4j、WebFlux 网关 route、service token、Outbox/Inbox 基础表；完成认证、患者、预问诊、挂号、收费、候诊、VisitCase、通知基础和两条 WebSocket 通道。 |
+| 第二阶段 | 完成 P0 医疗闭环：医技、处置、处方 AI 审核、药房、AI 病历、正式病历和病案归档。 |
+| 第三阶段 | 完成退款、退药、发票、日结、影像 AI、医技 AI 报告、AI 排班、Prompt/RAG、ops 死信治理和完整前端页面。 |
+| 第四阶段 | 补齐自动化验收、演示脚本、部署文档、数据库设计文档、答辩材料和异常场景截图。 |
 
-- 统一登录和角色工作台。
-- 患者 AI 分诊、挂号、支付、候诊。
-- 医生队列、初诊、诊断、处方、病历。
-- 至少一种检查或检验结果回流。
-- 处方 AI 审核和人工确认。
-- 药房发药。
-- `VisitOverview` 和 `AvailableAction`。
-- `AiInteractionRecord`。
+每一阶段都保持所有核心服务独立运行。未进入当前阶段的业务接口可返回 `CAPABILITY_NOT_READY`，但必须有统一错误结构、Knife4j 文档、网关入口和服务鉴权。
 
-可裁剪或模拟：
+## 18. 关键技术决策汇总
 
-- 挂号费可配置为免支付，但接口保留支付策略字段。
-- 医技和处置可启用自动接收、自动开始。
-- 发票、补打、日结、退药、部分退款、质量反馈和 RAG 可延后；延后时不要求第一阶段建对应表，但必须保留支付、处方、发药、AI 记录和病案状态中不冲突的扩展字段。
-- RAG 启用后先做 MySQL 关键词检索，不引入向量库。
-- 真实大模型不可用时使用 `MockAiClient`，但接口和 AI 记录结构保持不变。
+| 决策点 | 最终决策 |
+|---|---|
+| 主架构 | 实际微服务，非模块化单体。 |
+| 后端版本 | Spring Boot `3.5.15`、Spring Cloud `2025.0.3`、Spring AI `1.1.8`、Java 17。 |
+| 网关 | `api-gateway` 使用 Spring Cloud Gateway Server WebFlux；不使用 Gateway Server Web MVC 代理 WebSocket。 |
+| 业务 Web 栈 | 除网关外全部业务服务继续使用 Spring MVC。 |
+| WebSocket 通知 | `/ws/notifications` 经 WebFlux Gateway 代理到 `notification-service`。 |
+| 权限控制通道 | `/ws/session-control` 由 `api-gateway` 本地 WebFlux WebSocketHandler 承载。 |
+| AI 流式 | SSE：`/api/ai/stream-sessions/{id}/events`，经 WebFlux Gateway 代理到 `ai-service`。 |
+| 服务调用 | REST/OpenFeign + service token + traceId。 |
+| 状态推进 | 本地事务 + Outbox + RabbitMQ + Inbox；禁止跨库事务。 |
+| AI 集成 | 仅 `ai-service` 使用 Spring AI；业务服务通过场景 API 调用。 |
+| RAG | Spring AI EmbeddingModel + VectorStore；最终默认 Redis VectorStore，MySQL 保存元数据。 |
+| 支付事实 | `billing-service` 单源。 |
+| 处方发药 | 必经 `PrescriptionPaidEvent`，药房不直接消费处方支付事件建单。 |
+| 病案归档 | blocking 资料实时查事实源，warning 可确认归档。 |
+| 权限变化 | `PermissionChangedEvent` + `/ws/session-control`，不进入普通通知。 |
+| 前端事实源 | 后端详情和读模型，Pinia 只缓存 UI 状态。 |
 
-不纳入核心实现：
+## 19. 参考依据
 
-- 真实 HIS/LIS/PACS/医保/支付/税控/设备对接。
-- 真实医学影像算法。
-- 复杂病案首页、编码质控、电子签名和医疗合规审计。
-- 微服务拆分。
+- `/root/work/docs/1_requirements.md`
+- `/root/work/docs/2_design.md`
+- Spring Cloud project compatibility table: https://spring.io/projects/spring-cloud
+- Spring Cloud Gateway Server WebFlux starter: https://docs.spring.io/spring-cloud-gateway/reference/4.3/spring-cloud-gateway-server-webflux/starter.html
+- Spring Cloud Gateway Server Web MVC starter: https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webmvc/starter.html
+- Spring AI Getting Started: https://docs.spring.io/spring-ai/reference/getting-started.html
+- Spring AI ChatClient Reference: https://docs.spring.io/spring-ai/reference/api/chatclient.html
+- Spring AI Structured Output Converter: https://docs.spring.io/spring-ai/reference/api/structured-output-converter.html
+- Spring AI VectorStore Reference: https://docs.spring.io/spring-ai/reference/api/vectordbs.html
+- Spring AI Embedding Model API: https://docs.spring.io/spring-ai/reference/api/embeddings.html
+- Maven Central metadata for Spring Boot, Spring Cloud Dependencies, Spring AI BOM and Knife4j starter.
 
-## 编码落地优先级
+## 修订说明（v2）
 
-第一优先级是能演示闭环：
-
-1. 基础工程、统一响应、异常、JWT、Knife4j。
-2. 基础资料和示例数据。
-3. 患者、分诊、挂号、支付、候诊、就诊。
-4. 医生队列、初诊、诊断。
-5. AI 服务封装和调用记录。
-6. 检查或检验订单、任务、结果回流。
-7. 处方、AI 审核、支付、药房发药。
-8. 病历生成、保存、病案归档。
-
-第二优先级是答辩完整度：
-
-1. 处置管理。
-2. 处方模板。
-3. 统一退款。
-4. 退药、发票、补打、日结。
-5. 质量反馈和 AI 采纳统计。
-6. 管理端知识库和 RAG。
-
-第三优先级是增强体验：
-
-1. WebSocket 或轮询通知。
-2. AI 流式输出。
-3. 更细的管理端筛选和统计。
-4. 前端录屏友好的流程进度视图。
+| 审查意见 | 修改措施 |
+|---|---|
+| `api-gateway` 使用 Spring Cloud Gateway Server Web MVC 但承担 WebSocket/SSE 统一入口，缺少可验证的 WebSocket 代理与长连接实现方案。 | 将 `api-gateway` 明确改为 Spring Cloud Gateway Server WebFlux，依赖 `spring-cloud-starter-gateway-server-webflux`；业务服务继续使用 Spring MVC。补充 `/ws/notifications` 经 WebFlux Gateway 以 `ws://notification-service:8113/ws/notifications` 代理、`/ws/session-control` 由网关本地 WebFlux WebSocketHandler 承载、`/api/ai/stream-sessions/{id}/events` 作为 SSE route 代理到 `ai-service`。同步补充握手认证、JWT/read-token 规则、traceId 透传、心跳、断线补拉、Nginx/Vite 代理、长连接超时、禁止 MVC Gateway 代理 WebSocket等决策。 |
+| 网关/实时通道问题影响 WebSocket 实时通知、权限刷新控制消息和 AI 流式响应的完整交付闭环。 | 增加入口归属表，分别明确 `/ws/notifications`、`/ws/session-control`、`/api/ai/stream-sessions/{id}/events` 的目标服务、代理方式、认证方式和恢复策略。P0 验收新增三项入口层断言：通知 WebSocket upgrade、session-control 本地控制消息、AI SSE 持续传输与断线恢复。 |
+| 后端依赖版本没有收敛到可执行 BOM 组合。 | 固定父工程版本为 Java 17、Spring Boot `3.5.15`、Spring Cloud `2025.0.3`、Spring AI `1.1.8`、Knife4j `4.5.0`。说明官方兼容矩阵中 Spring Cloud `2025.0.x` 对应 Boot `3.5.x`，不采用对应 Boot 4 的 `2025.1.x`。补充 Maven Enforcer 规则，禁止业务服务引入 WebFlux/Gateway/Spring AI provider 依赖，禁止除 `ai-service` 外直接依赖模型和向量库 starter。 |
+| v1 仍保留“Spring Cloud Gateway Server Web MVC”作为关键决策。 | 在关键技术决策汇总、部署方案、测试验收和参考依据中全部改为 WebFlux Gateway 统一入口方案；同时说明 Gateway Server Web MVC 不再作为本项目默认网关选型，避免实现者继续按 v1 搭建不可验证的长连接入口。 |
