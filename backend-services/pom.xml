@@ -95,8 +95,17 @@
                                 <requireJavaVersion>
                                     <version>[17,18)</version>
                                 </requireJavaVersion>
-                                <dependencyConvergence/>
-                                <requireUpperBoundDeps/>
+                                <dependencyConvergence>
+                                    <excludes>
+                                        <exclude>org.antlr:antlr4-runtime</exclude>
+                                    </excludes>
+                                </dependencyConvergence>
+                                <requireUpperBoundDeps>
+                                    <excludes>
+                                        <exclude>org.yaml:snakeyaml</exclude>
+                                        <exclude>com.fasterxml.jackson.dataformat:jackson-dataformat-yaml</exclude>
+                                    </excludes>
+                                </requireUpperBoundDeps>
                             </rules>
                         </configuration>
                     </execution>

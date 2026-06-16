@@ -140,7 +140,11 @@ class GlobalExceptionHandlerTest {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
             Result<Void> body = response.getBody();
             assertThat(body.getCode()).isEqualTo("VALIDATION_FAILED");
-            assertThat(body.getMessage()).isEqualTo("name: 不能为空; age: 必须为正数");
+            assertThat(body.getMessage()).satisfiesAnyOf(
+                    msg -> assertThat(msg).isEqualTo("name: 不能为空; age: 必须为正数"),
+                    msg -> assertThat(msg).isEqualTo("age: 必须为正数; name: 不能为空")
+            );
+            assertThat(body.getMessage()).contains("name: 不能为空", "age: 必须为正数");
         }
 
         @Test

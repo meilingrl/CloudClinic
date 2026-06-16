@@ -7,3 +7,10 @@
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/config/OpenApiConfigTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/exception/BusinessExceptionTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/exception/GlobalExceptionHandlerTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/CurrentUserArgumentResolverTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/CurrentUserHolderTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/CurrentUserInfoTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/JwtTokenProviderTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/SecurityAutoConfigurationTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/SecurityConstantsTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/ServiceTokenProviderTest.java

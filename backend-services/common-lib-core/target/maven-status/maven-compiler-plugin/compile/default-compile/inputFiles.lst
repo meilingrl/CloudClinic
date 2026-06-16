@@ -7,3 +7,13 @@
 /root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/config/OpenApiConfig.java
 /root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/exception/BusinessException.java
 /root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/exception/GlobalExceptionHandler.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/CurrentUser.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/CurrentUserArgumentResolver.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/CurrentUserHolder.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/CurrentUserInfo.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/JwtProperties.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/JwtTokenProvider.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/SecurityAutoConfiguration.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/SecurityConstants.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/ServiceTokenProperties.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/security/ServiceTokenProvider.java

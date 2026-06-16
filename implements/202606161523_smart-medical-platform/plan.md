@@ -5,14 +5,11 @@
 
 ---
 
-## R1 NEW Maven父工程 + common-lib基础骨架（api/exception包 + config包）
+## R1 FAILED Maven父工程 + common-lib基础骨架（api/exception包 + config包）
 
-任务：创建Maven多模块父工程 `backend-services/` 及 `common-lib` 模块（第一批：api包、exception包、config包）。父POM统一管理Spring Boot 3.5.15、Spring Cloud 2025.0.3 BOM、Spring AI 1.1.8 BOM、Knife4j 4.5.0、jjwt 0.12.x等版本；配置Maven Enforcer规则；common-lib第一批包含：Result<T>（含error嵌套对象）、ErrorCode（含完整错误码含CAPABILITY_NOT_READY）、PageResult<T>、PageRequest、BusinessException（含errorDetail）、GlobalExceptionHandler、OpenApiConfig、JacksonConfig。
-预期文件路径：`backend-services/pom.xml`、`backend-services/common-lib/pom.xml`、`backend-services/common-lib/src/main/java/com/neusoft/cloudclinic/common/api/**`、`exception/**`、`config/**`
-
-选择理由：api/exception/config 是所有微服务最基础的公共组件，无内部依赖，可独立编译验证。security和domain/event包依赖它们，必须先完成。
-
-上下文：技术方案要求统一响应含code/message/data/traceId/timestamp/error嵌套对象；ErrorCode需含CAPABILITY_NOT_READY（HttpStatus 503）；CORS由api-gateway统一处理，common-lib不包含CorsConfig；JacksonConfig需明确JavaTimeModule注册、LocalDateTime/LocalDate序列化格式、空值序列化策略NON_NULL。
+结果：实现了父POM、common-lib-core、common-lib三个模块，8个Java类型+3个POM+8个测试类。编译通过，78个测试中77通过、1失败（ErrorCodeTest.allConstantsPresent断言hasSize(17)但枚举实际18个常量）。
+测试：77/78通过，ErrorCodeTest计数断言需修正
+修正方向：ErrorCodeTest.allConstantsPresent改为hasSize(18)，R2一并修复
 
 ---
 

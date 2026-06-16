@@ -57,8 +57,8 @@ class ErrorCodeTest {
     }
 
     @Test
-    @DisplayName("枚举包含全部 17 个常量")
+    @DisplayName("枚举包含全部 18 个常量")
     void allConstantsPresent() {
-        assertThat(ErrorCode.values()).hasSize(17);
+        assertThat(ErrorCode.values()).hasSize(18);
     }
 }
