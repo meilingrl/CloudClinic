@@ -5,15 +5,17 @@
 
 ---
 
-## R1 FAILED Maven父工程 + common-lib基础骨架（api/exception包 + config包）
+## R1 PASSED Maven父工程 + common-lib基础骨架（api/exception包 + config包）
 
-结果：实现了父POM、common-lib-core、common-lib三个模块，8个Java类型+3个POM+8个测试类。编译通过，78个测试中77通过、1失败（ErrorCodeTest.allConstantsPresent断言hasSize(17)但枚举实际18个常量）。
-测试：77/78通过，ErrorCodeTest计数断言需修正
-修正方向：ErrorCodeTest.allConstantsPresent改为hasSize(18)，R2一并修复
+结果：实现了父POM、common-lib-core、common-lib三个模块，8个Java类型+3个POM+8个测试类。编译通过，R2修复了ErrorCodeTest计数断言。
+测试：182/182通过（R2修正后全部通过）
 
 ---
 
-## R2 NEW common-lib security包（JWT + ServiceToken + CurrentUser）
+## R2 PASSED common-lib security包（JWT + ServiceToken + CurrentUser）
+
+结果：实现了SecurityConstants、JwtProperties、JwtTokenProvider、ServiceTokenProperties、ServiceTokenProvider、CurrentUserInfo、CurrentUser注解、CurrentUserHolder、CurrentUserArgumentResolver、SecurityAutoConfiguration及自动配置注册文件。修正ErrorCodeTest的DisplayName从"17"到"18"。共19个Java源文件+7个测试类。
+测试：182/182通过，0失败
 
 任务：在common-lib中创建security包，包含JwtProperties、JwtTokenProvider（claims含accountId/activeRole/roles/patientId/staffId/departmentId/profileId/tenant/permissionsVersion/tokenVersion/expiresAt）、ServiceTokenProperties、ServiceTokenProvider（HMAC JWT，claims含iss/sub/aud/scope/traceId/tenant/iat/exp）、CurrentUser注解、CurrentUserHolder（ThreadLocal）、CurrentUserArgumentResolver、SecurityConstants。
 预期文件路径：`backend-services/common-lib/src/main/java/com/neusoft/cloudclinic/common/security/**`
@@ -24,7 +26,7 @@
 
 ---
 
-## R3 NEW common-lib domain/event包（BaseEntity + Outbox/Inbox + EventEnvelope）
+## R3 TASK common-lib domain/event/repository包（BaseEntity + Outbox/Inbox/OutboxDelivery + IdempotencyRecord + OperationAudit + EventEnvelope + JpaAutoConfiguration + Repositories）
 
 任务：在common-lib中创建domain包和event包。domain包：BaseEntity（id/createdAt/updatedAt/createdBy/updatedBy/version，@MappedSuperclass + @Version）、OutboxEvent、InboxEvent、IdempotencyRecord、OperationAudit。event包：EventEnvelope（eventId/eventType/eventVersion/producer/occurredAt/traceId/tenant/operatorId/operatorRole/businessType/businessId/aggregateVersion/idempotencyKey/payload）。注意：JPA相关类放入common-lib-jpa可选子模块，api-gateway依赖common-lib-core（不含JPA），业务服务依赖common-lib（含JPA）。
 预期文件路径：`backend-services/common-lib/src/main/java/com/neusoft/cloudclinic/common/domain/**`、`event/**`；拆分common-lib为common-lib-core（无JPA）和common-lib（含JPA）两个模块

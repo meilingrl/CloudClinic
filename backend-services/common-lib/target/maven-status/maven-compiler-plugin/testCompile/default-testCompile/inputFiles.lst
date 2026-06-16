@@ -1,0 +1,8 @@
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/config/JpaAutoConfigurationTest.java
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/domain/BaseEntityTest.java
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/domain/IdempotencyRecordTest.java
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/domain/InboxEventTest.java
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/domain/OperationAuditTest.java
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/domain/OutboxDeliveryTest.java
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/domain/OutboxEventTest.java
+/root/work/backend-services/common-lib/src/test/java/com/neusoft/cloudclinic/common/event/EventEnvelopeTest.java
