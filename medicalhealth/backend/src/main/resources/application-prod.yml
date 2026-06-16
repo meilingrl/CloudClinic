@@ -1,0 +1,22 @@
+spring:
+  datasource:
+    url: ${CLOUDCLINIC_DATASOURCE_URL:jdbc:mysql://localhost:3306/cloudclinic?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}
+    username: ${CLOUDCLINIC_DATASOURCE_USERNAME:root}
+    password: ${CLOUDCLINIC_DATASOURCE_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+cloudclinic:
+  jwt:
+    secret: ${CLOUDCLINIC_JWT_SECRET:change-this-secret-before-production}
+    issuer: ${CLOUDCLINIC_JWT_ISSUER:cloudclinic}
+    expire-minutes: ${CLOUDCLINIC_JWT_EXPIRE_MINUTES:120}
+  cors:
+    allowed-origins:
+      - ${CLOUDCLINIC_CORS_ALLOWED_ORIGIN:http://localhost:5173}
+  ai:
+    mock-enabled: ${CLOUDCLINIC_AI_MOCK_ENABLED:false}
+    base-url: ${CLOUDCLINIC_AI_BASE_URL:}
+    api-key: ${CLOUDCLINIC_AI_API_KEY:}
+    timeout-seconds: ${CLOUDCLINIC_AI_TIMEOUT_SECONDS:30}

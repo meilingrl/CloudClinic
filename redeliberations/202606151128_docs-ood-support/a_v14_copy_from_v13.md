@@ -1,0 +1,1169 @@
+# 东软智慧云脑诊疗平台架构级 OOD 设计方案（v11）
+
+## 概述
+
+本方案面向 Spring Boot 3、Spring MVC、Spring Data JPA、Spring AI、MySQL、JWT、Knife4j，以及 Vue 3、TypeScript、Element Plus、Axios、Vue Router、Pinia 的前后端分离教学项目。系统以微服务作为实际落地形态，每个业务服务独立部署、独立持有数据、独立暴露服务级 Knife4j 文档，通过 API 网关向前端提供统一入口，并通过同步 REST/OpenFeign、异步领域事件、Outbox/Inbox、幂等键与 Saga 补偿完成协作。
+
+平台围绕一次门诊 `VisitCase` 串联患者预问诊、智能分诊、挂号候诊、医生坐诊、检查检验、处置、处方、收费支付、发票日结、药房发药、病历病案归档、WebSocket 通知、Spring AI 辅助、RAG 检索、Prompt 模板工程、影像 AI 分析和 AI 医生排班。AI 输出只作为建议、草稿、初步报告、风险提示或排班草案，必须由医生、医技人员、药师或管理员确认后才进入正式业务状态。
+
+核心设计目标如下：
+
+- 微服务是实际运行架构，不使用模块化单体作为主架构，也不以“未来可拆分”替代服务边界设计。
+- AI 能力统一由 `ai-service` 通过 Spring AI 封装，业务服务不能直接裸 HTTP 调用模型，也不能直接依赖模型供应商、Prompt 拼接、Embedding 或向量库细节。
+- 同步 REST/OpenFeign 只用于用户即时交互、短链路校验和跨服务查询；跨服务状态推进通过事件、Outbox/Inbox、幂等键、Saga 和补偿完成。
+- 支付与退款事实只能由 `billing-service` 产生。检查、检验、处置和处方的执行侧任务只能消费明确的支付事实或经过唯一推荐路径派生的事件，禁止双源触发。
+- 前端只访问 `api-gateway`。REST、SSE、WebSocket、Knife4j 聚合入口、JWT 登录、角色路由和服务级 API 文档均经网关统一暴露。
+- WebSocket 实时通知、通知 REST 补拉和已读、AI 流式响应取消/补拉/状态/最终结果、RAG、Prompt 模板管理、影像 AI 分析、AI 医生排班、前后端分离部署、微服务部署和服务间协作均是必做能力。
+
+## 微服务划分
+
+### 服务总览
+
+`api-gateway` 是统一入口服务，负责路由、CORS、JWT 初步校验、限流、请求追踪、WebSocket/SSE 透传、Knife4j 文档聚合和前端 API base URL 汇聚。它不持有业务数据，不做医疗状态决策。
+
+`auth-service` 负责账号、登录、JWT 签发、角色切换、服务间 token、角色授权、权限缓存和权限变更事件。它拥有账号、角色、权限点、角色权限绑定和登录身份数据，不拥有患者病历或员工业务档案。
+
+`catalog-service` 负责科室、员工/医生业务档案、员工停用联动编排、医生排班、药品、检查项目、检验项目、处置项目、处方模板公共目录、AI 排班草案保存和管理端基础资料。它拥有主数据、目录版本、启停状态和排班正式事实，是其他服务校验基础资料可用性的来源。
+
+`patient-service` 负责患者档案、预问诊会话、患者侧就诊历史读模型、预问诊摘要和患者授权视图。它拥有 `PatientProfile`、`PreConsultationSession` 和患者侧缓存读模型。
+
+`registration-service` 负责医生可挂号号源查询、挂号、退号、候诊、叫号、过号、重叫和候诊队列。它拥有 `Registration`、`QueueTicket` 和挂号候诊状态。
+
+`outpatient-service` 负责门诊坐诊、初诊、诊断、医嘱确认、检查/检验/处置订单事实源、就诊概览和病案主索引。它拥有 `VisitCase`、`InitialConsultationRecord`、`DiagnosisRecord`、`ExaminationOrder`、`LabTestOrder`、`TreatmentOrder` 和 `VisitOverview` 读模型。
+
+`medical-tech-service` 负责检查、检验、医技执行任务、最终结果、结果更正、影像附件元数据、检查 AI 初步报告复核、检验 AI 初步报告复核和影像 AI 分析复核。它拥有执行任务、最终结果、影像附件和医技复核记录；检查/检验订单事实源仍属于 `outpatient-service`。
+
+`treatment-service` 负责门诊非药品处置项目的执行任务、执行记录、执行记录更正、退款后取消执行和结果回流。它拥有 `TreatmentExecutionTask`、`TreatmentExecutionRecord` 与 `TreatmentExecutionCorrection`；处置订单事实源属于 `outpatient-service`，处置项目基础资料属于 `catalog-service`。
+
+`prescription-service` 负责处方草稿、处方模板套用、AI 用药建议采纳映射、AI 处方审核结果绑定、处方确认、处方撤回和处方支付/发药状态读模型。它拥有 `Prescription`、`PrescriptionItem`、`PrescriptionTemplateApplication` 和处方审核业务状态。
+
+`billing-service` 负责费用、费用明细、模拟支付、退款、发票、发票补打/重打、门诊收费日结、差异调整、日结导出和收费员工作台。它拥有 `ChargeBill`、`ChargeItem`、`PaymentRecord`、`RefundRecord`、`InvoiceRecord`、`InvoicePrintRecord`、`SettlementRecord`、`SettlementAdjustment` 和 `SettlementExportRecord`，是支付事实、退款事实、发票事实、日结事实、调整事实和导出审计事实的唯一来源。
+
+`pharmacy-service` 负责待发药队列、配药、发药、退药和模拟库存变动。它拥有 `DispenseRecord`、`PharmacyReturnRecord` 和药房执行状态；药品目录归属 `catalog-service`。
+
+`medical-record-service` 负责正式病历、AI 病历草稿、病案资料归集、完整性检查、归档和归档后补充。它拥有 `MedicalRecord`、`MedicalRecordDraft`、`CaseArchive` 和病案补充记录。
+
+`ai-service` 负责所有 Spring AI 能力、Prompt 模板、模型配置、RAG、Embedding、向量检索、AI 调用记录、流式输出、AI 流式会话、模拟模型和降级实现。它拥有 `AiInteractionRecord`、`AiStreamSession`、`AiStreamFragment`、`PromptTemplateDefinition`、`PromptTemplateVersion`、`KnowledgeDocument`、`KnowledgeChunk`、`EmbeddingJob`、`VectorIndexMetadata` 和 AI 场景配置。
+
+`notification-service` 负责 WebSocket 会话、通知落表、通知已读、重连补拉、游标查询和跨角色 topic 分发。它拥有 `NotificationRecord`、`NotificationDelivery`、`NotificationCursor` 和 WebSocket 会话索引。
+
+### 数据所有权
+
+每个服务拥有独立 MySQL schema 或独立库，禁止跨服务直接 join 和跨服务直接写表。服务间共享对象只传递业务 id、快照和事件，不共享 JPA 实体。历史业务记录保留名称、价格、规格、医生、科室、项目和模板版本快照，避免目录变更污染历史记录。
+
+跨服务读需求通过三种方式解决：用户即时查询使用同步 REST/OpenFeign；列表和工作台使用服务内读模型；跨流程状态刷新使用领域事件更新读模型。`outpatient-service` 的 `VisitOverview` 是门诊工作台读模型，不是所有数据的事实源。
+
+### 服务间依赖方向
+
+`api-gateway` 依赖所有后端服务的路由与文档元数据，但不被业务服务反向调用。`auth-service` 不依赖业务服务，其他服务依赖它校验用户 token 或 service token。
+
+`catalog-service` 是主数据上游，被挂号、门诊、处方、医技、处置、药房、收费和 AI 排班流程查询。它可调用 `auth-service` 完成员工账号绑定、停用和角色缓存失效，但不调用下游业务服务推进医疗状态。
+
+`patient-service` 可同步调用 `ai-service` 完成预问诊分诊编排，可查询 `registration-service` 和 `outpatient-service` 的患者授权读视图。挂号成功、就诊归档和病历发布由事件回写患者侧读模型。
+
+`registration-service` 同步查询 `catalog-service` 排班号源，创建挂号费用时调用或发布给 `billing-service`。支付成功后它发布候诊事件，并触发 `outpatient-service` 创建就诊主索引。
+
+`outpatient-service` 是门诊医嘱事实源。它同步查询目录、患者摘要、AI 建议和费用状态，发布订单确认事件、诊断事件和就诊状态事件。
+
+`medical-tech-service`、`treatment-service`、`pharmacy-service` 都是执行侧服务，只在支付成功后创建执行任务或待发药记录，不反向修改门诊订单事实，而是发布执行结果事件供上游服务更新读模型。
+
+`billing-service` 接收各业务服务的费用创建请求或费用创建事件，发布支付、退款、发票和日结事件。它不直接创建医技、处置或药房任务。
+
+`prescription-service` 可消费 `PaymentSucceededEvent` 更新处方支付读模型，并发布派生 `PrescriptionPaidEvent`。本轮完整交付固定采用 `billing-service -> PaymentSucceededEvent(PRESCRIPTION) -> prescription-service -> PrescriptionPaidEvent -> pharmacy-service`，`pharmacy-service` 只消费 `PrescriptionPaidEvent` 创建待发药记录，禁止同时消费 `PaymentSucceededEvent` 和 `PrescriptionPaidEvent` 作为双源触发。
+
+`ai-service` 被业务服务调用，不主动写业务服务状态。AI 结果通过 aiRecordId、结构化响应和事件被业务服务绑定、审核或采纳。
+
+`notification-service` 只消费通知事件和业务事件，不参与业务状态决策。
+
+### 服务内模块结构
+
+每个业务服务内部采用 Controller、Application Service、Domain、Repository、Infrastructure、Event Adapter 的分层。Controller 负责 HTTP 边界和 Knife4j 文档；Application Service 负责用例编排和事务边界；Domain 保存实体、值对象、策略和状态机；Repository 只访问本服务数据库；Event Adapter 负责发布与消费跨服务事件。
+
+`ai-service` 内部拆为 Scenario、Prompt、RAG、Model Adapter、Streaming、Record、Mock 七个子模块。业务服务只能依赖 `AiScenarioClient` 或场景化 API，不依赖 `ChatClient`、`ChatModel`、`EmbeddingModel` 或 `VectorStore`。
+
+## 通信、一致性与可靠性
+
+### 同步 REST/OpenFeign 边界
+
+同步 REST/OpenFeign 用于需要立即返回结果的场景：登录验权、目录查询、角色权限查询、医生排班查询、挂号前号源校验、预问诊 BFF 编排、AI 非流式调用、AI 流式会话创建、就诊概览拉取、费用列表、药房待办列表、病案详情查询、通知列表补拉和 Knife4j 文档查看。
+
+同步调用不得在多个服务之间形成长链事务。若一个用例必须跨服务推进状态，发起服务只提交本地事务和 Outbox 事件，其他服务幂等消费后更新本地状态。
+
+### 异步事件边界
+
+异步事件分为全系统跨服务事件、医嘱链路最小依赖事件和服务内本地事件。全系统跨服务事件进入统一 topic、Outbox/Inbox、死信与重放治理；医嘱链路最小依赖事件是检查、检验、处置、处方、收费、发药和病案归档必须消费的稳定子集；服务内事件只能以 `Local...Event` 命名并留在本服务事务或本服务读模型内，不进入跨服务事件目录。
+
+全系统跨服务事件目录包括：`RegistrationCreatedEvent`、`RegistrationCancelledEvent`、`RegistrationPaidEvent`、`VisitCaseCreatedEvent`、`QueueChangedEvent`、`MedicalOrderConfirmedEvent`、`ChargeBillCreatedEvent`、`ChargeBillCancelledEvent`、`PaymentSucceededEvent`、`RefundAppliedEvent`、`RefundSucceededEvent`、`RefundRejectedEvent`、`MedicalTechTaskCreatedEvent`、`MedicalTechTaskCompletedEvent`、`MedicalTechTaskCancelledEvent`、`TreatmentTaskCreatedEvent`、`TreatmentCancelledEvent`、`TreatmentCompletedEvent`、`TreatmentExecutionRecordCorrectedEvent`、`TreatmentManualReviewResolvedEvent`、`PrescriptionConfirmedEvent`、`PrescriptionWithdrawnEvent`、`PrescriptionPaidEvent`、`PrescriptionRefundCompletedEvent`、`DispenseCompletedEvent`、`DispenseCancelledEvent`、`PharmacyReturnRequestedEvent`、`PharmacyReturnCompletedEvent`、`CaseArchivedEvent`、`AiHighRiskDetectedEvent`、`AiStreamCompletedEvent`、`PromptTemplatePublishedEvent`、`KnowledgeIndexReadyEvent`、`ScheduleSuggestionAppliedEvent`、`SettlementGeneratedEvent`、`SettlementLockedEvent`、`SettlementAdjustmentConfirmedEvent`、`SettlementExportedEvent`、`PermissionChangedEvent`、`NotificationRequestedEvent`。
+
+医嘱链路跨服务最小依赖事件固定为：`MedicalOrderConfirmedEvent`、`PaymentSucceededEvent`、`RefundSucceededEvent`、`MedicalTechTaskCreatedEvent`、`MedicalTechTaskCompletedEvent`、`MedicalTechTaskCancelledEvent`、`TreatmentTaskCreatedEvent`、`TreatmentCancelledEvent`、`TreatmentCompletedEvent`、`TreatmentManualReviewResolvedEvent`、`TreatmentExecutionRecordCorrectedEvent`、`PrescriptionConfirmedEvent`、`PrescriptionWithdrawnEvent`、`PrescriptionPaidEvent`、`PrescriptionRefundCompletedEvent`、`DispenseCompletedEvent`、`DispenseCancelledEvent`、`PharmacyReturnRequestedEvent`、`PharmacyReturnCompletedEvent`。病案归档可以消费全系统事件维护资料读模型，但正式归档时仍按资料来源策略对 blocking 资料实时校验。
+
+事件通过本地 Outbox 表、消息队列或教学环境中的可靠轮询分发实现。消费者以 `eventId` 和业务幂等键写入 Inbox 去重，重复消费返回已处理结果。事件 payload 必须包含事件 id、发生服务、业务对象 id、业务类型、版本号、操作者、发生时间、traceId 和必要快照。
+
+### Saga 与补偿
+
+挂号 Saga：默认落地路径固定为同步创建挂号费用。`registration-service` 在本地创建挂号后，以 service token 同步调用 `billing-service` 创建 `ChargeBill`，成功后在同一用例响应中返回 `chargeBillId`；随后发布 `RegistrationCreatedEvent` 仅用于患者挂号列表、通知和预问诊绑定读模型，不再由 `billing-service` 消费创建挂号费用。若同步创建费用失败，挂号保持 `WAIT_PAY_BILL_PENDING` 或本地待补偿状态，前端不可进入支付，后台补偿任务按 `registrationId` 重试创建费用，成功后由 `billing-service` 发布 `ChargeBillCreatedEvent` 并由 `registration-service` 更新待缴费引用。`billing-service` 发布 `PaymentSucceededEvent(businessType=REGISTRATION)` 后，`registration-service` 幂等创建候诊票并发布 `RegistrationPaidEvent`；`outpatient-service` 只消费 `RegistrationPaidEvent` 创建 `VisitCase`，创建成功后发布 `VisitCaseCreatedEvent`。这是支付成功到就诊主索引创建的唯一推荐路径。`patient-service` 消费 `RegistrationPaidEvent` 绑定预问诊到挂号，消费 `VisitCaseCreatedEvent` 绑定 `visitCaseId` 并开放医生摘要授权。若 `VisitCase` 创建失败，`outpatient-service` 的 Inbox 保持重试，医生叫号和接诊接口在缺少 `visitCaseId` 时返回 `EVENT_PENDING`，并提供服务间补偿创建接口按 `registrationId` 重放创建；禁止由前端直接伪造 `visitCaseId`。
+
+医嘱 Saga：`outpatient-service` 确认检查、检验或处置订单并发布 `MedicalOrderConfirmedEvent`，`billing-service` 创建费用。支付成功后，检查/检验由 `medical-tech-service` 创建执行任务，处置由 `treatment-service` 创建执行任务。退款成功后，执行侧根据任务状态取消未执行任务或标记已执行需人工退费处理。
+
+处方 Saga：`prescription-service` 确认处方并发布 `PrescriptionConfirmedEvent`，`billing-service` 创建处方费用。未支付前撤回处方时，`prescription-service` 发布 `PrescriptionWithdrawnEvent`，`billing-service` 幂等取消对应未支付收费单并发布 `ChargeBillCancelledEvent`；若收费单已支付则拒绝撤回并要求走未发药退款或退药流程。支付成功事实由 `billing-service` 发布 `PaymentSucceededEvent(businessType=PRESCRIPTION)`；`prescription-service` 消费该事件更新本地处方支付读模型并发布唯一派生 `PrescriptionPaidEvent`；`pharmacy-service` 只消费 `PrescriptionPaidEvent` 创建待发药记录。已支付未发药退款成功后，`pharmacy-service` 消费 `RefundSucceededEvent(businessType=PRESCRIPTION)` 将未发药 `DispenseRecord` 置为 `CANCELLED` 并发布 `DispenseCancelledEvent`，`prescription-service` 消费后将处方置为 `REFUNDED` 并发布 `PrescriptionRefundCompletedEvent`。已发药后的退药由 `pharmacy-service` 发起退药事实，再由 `billing-service` 处理退款。
+
+病案归档 Saga：`medical-record-service` 读取各服务状态或消费读模型，存在未支付、未执行、退款处理中、结果未完成、药房未发药或病历未确认时阻止归档；只存在通知失败、非阻塞 AI 降级或 RAG 未命中时允许带 warning 归档。
+
+### 幂等与事件可靠性
+
+所有创建、支付、退款、叫号、接诊、保存结果、确认发药、AI 调用、AI 流式会话、通知投递和排班应用接口都要求 `Idempotency-Key`。服务端以业务对象、动作类型和幂等号建立唯一约束。重复请求返回原结果，不重复创建费用、订单、任务、通知或 AI 调用记录。
+
+每个服务维护 Outbox 和 Inbox。Outbox 与业务状态同事务提交，后台发布器按状态投递；Inbox 记录 `eventId`、handler、处理状态、重试次数和失败原因。若事件版本落后于本地版本，消费者记录跳过；若依赖对象缺失，事件进入可重试或死信列表，由管理端查看和重放。
+
+任务创建防重复使用业务唯一键：医技任务唯一键为 `orderType + orderId`；处置任务唯一键为 `treatmentOrderId + paidPaymentRecordId`；发药记录唯一键为 `prescriptionId + paidPaymentRecordId`。这些唯一键比事件 id 更稳定，可防止支付事实重放、派生事件重放或消息重投导致重复建单。
+
+## 认证授权与文档
+
+前端登录只访问 `api-gateway`，网关转发到 `auth-service`。`auth-service` 签发 JWT，claims 至少包含 accountId、activeRole、roles、patientId、staffId、departmentId、profileId、tenant 或教学班级标识、permissionsVersion、expiresAt。多角色账号通过切换角色获得新 token。
+
+网关做 token 解析、过期检查和基础角色路由控制。各业务服务仍必须进行方法级授权，不能信任前端路由。患者只能访问本人数据；医生只能访问本人接诊、授权科室或被转诊授权的数据；检查医生、检验医生、药房人员、收费员和管理员按角色访问对应工作台。
+
+服务间调用默认使用短期内部 JWT service token，不把 mTLS 作为默认实现。`auth-service` 签发或各服务基于共享 `SERVICE_TOKEN_SECRET` 生成 HMAC 签名 token；教学默认采用共享密钥方案，生产增强可切换为 `auth-service` 集中签发和 mTLS。service token claims 包含 `iss`、`sub=callerService`、`aud=targetService`、`scope`、`traceId`、`iat`、`exp`、`tenant`，有效期默认 5 分钟。Feign 拦截器自动携带 `Authorization: Bearer {serviceToken}`、`X-Trace-Id`、`X-Caller-Service` 和 `X-Service-Scope`，目标服务校验签名、aud、exp、scope 和 traceId 一致性。scope 按 `服务.资源.动作` 命名，例如 `billing.charge.create`、`billing.payment.read`、`patient.preconsultation.bind`、`outpatient.visit.create`、`ai.scene.invoke`、`ai.stream.manage`、`notification.publish`、`catalog.schedule.apply`。鉴权失败统一返回 `SERVICE_AUTH_REQUIRED`、`SERVICE_SCOPE_DENIED` 或 `SERVICE_TOKEN_EXPIRED`。开发环境通过各服务 `SERVICE_TOKEN_SECRET`、`SERVICE_TOKEN_TTL_SECONDS` 和 `SERVICE_TOKEN_ALLOWED_CLOCK_SKEW_SECONDS` 配置，禁止在代码中硬编码密钥。
+
+角色授权基础配置由 `auth-service` 拥有，`catalog-service` 可维护员工业务档案和岗位归属。权限点分为页面菜单权限、业务操作权限和服务间 scope。员工/账号协作默认由管理端前端顺序调用两个服务：先由 `catalog-service` 创建或修改 `StaffProfile`，再调用 `auth-service` 创建账号或绑定角色；若第二步失败，`catalog-service` 将员工标记为 `ACCOUNT_BIND_FAILED` 并允许重试或回滚员工启用状态。员工停用由 `catalog-service` 写入停用事实并调用 `auth-service` 禁用账号、撤销刷新令牌和发布 `PermissionChangedEvent`；排班服务消费员工停用事件后阻止新增排班，并将未来未接诊号源标记为需管理员处理。角色变更后 `auth-service` 增加 `permissionsVersion`，网关和业务服务的权限缓存按版本失效，旧 token 可被拒绝或要求刷新。
+
+Knife4j 文档按服务分别暴露，例如 `/auth/doc.html`、`/catalog/doc.html`、`/outpatient/doc.html`、`/billing/doc.html`、`/ai/doc.html`，也可由网关聚合成 `/doc.html` 统一入口。每个服务的 API 文档必须标注调用方角色、幂等头、核心 DTO、错误码、事件副作用、服务间依赖和是否支持 SSE/WebSocket。
+
+## 核心抽象
+
+### 身份与基础资料
+
+`UserAccount` 是认证聚合根，承担登录凭据、账号状态、默认角色和 token 失效版本。它属于 `auth-service`，只表达认证语义。
+
+`RoleDefinition` 是角色定义实体，承担角色编码、角色名称、启停和角色类型。它用实体而非枚举，是因为教学项目需要在管理端展示和调整角色能力。
+
+`PermissionDefinition` 是权限点实体，承担菜单、操作和服务 scope 的权限语义。它与 `RolePermissionBinding` 协作支撑前端路由守卫、后端方法级授权和服务间鉴权。
+
+`PatientProfile` 是患者长期档案，承担身份、联系方式、过敏史和既往史。它属于 `patient-service`，一次就诊只引用患者 id 和快照。
+
+`StaffProfile` 是员工业务档案，承担姓名、工号、科室、岗位、职称、可挂号标志、可执行项目能力、账号绑定状态和启停状态。它属于 `catalog-service`，认证账号只引用员工 id。
+
+`Department` 是科室基础资料，承担科室编码、类型、位置、启停和可挂号属性。它为挂号、医技、处方、药房和管理端提供目录约束。
+
+`DoctorSchedule` 是正式排班实体，承担医生、科室、日期、时段、号源、挂号费、剩余号源、启停和来源。挂号服务通过同步查询和事件快照校验号源。
+
+`DrugCatalogItem`、`ExaminationCatalogItem`、`LabTestCatalogItem` 和 `TreatmentCatalogItem` 是目录项目实体，分别承担药品、检查、检验和处置项目的名称、规格、价格、适用范围、启停和版本。业务订单保存这些项目的快照而非直接依赖当前目录。
+
+`PrescriptionTemplate` 是处方模板实体，归属 `catalog-service`。它可见范围包括公共、科室、个人和管理员维护范围；模板发布后形成历史快照，处方套用时保存模板版本与药品快照。模板只提高录入效率，不替代医生确认、处方审核或人工责任。
+
+### 患者、挂号与门诊坐诊
+
+`PreConsultationSession` 是患者预问诊会话，承担多轮消息、症状描述、病史、诉求、AI 分诊结果、摘要、绑定状态和授权范围。挂号前只归属患者，挂号成功后绑定 `registrationId` 和 `visitCaseId`。
+
+`PreConsultationMessage` 是会话消息实体，表达患者输入、系统追问、AI 分诊片段和人工补充。它与 `AiInteractionRecord` 通过 aiRecordId 关联，便于医生读取摘要而不暴露模型原始细节。
+
+`Registration` 是挂号聚合根，承担排班选择、挂号费用引用、支付状态、取消、退号和退费入口。它属于 `registration-service`，不会直接修改处方、病历或支付表；未支付退号需要取消收费单时，只通过 service token 同步调用 `billing-service` 的取消未支付收费单命令，成功后再发布挂号取消事实。
+
+`RegistrationCancelManualReview` 是退号人工处理闭合聚合，属于 `registration-service`。它记录退号申请进入人工处理的原因、原挂号状态、原候诊状态、处理结论、操作者、原因说明、财务引用、是否最终取消挂号、是否恢复候诊或就诊状态、是否允许病案归档、版本和闭合时间。它独立建模，是因为已接诊、已进入就诊或已产生后续医嘱的退号不能自动回滚，需要人工结论同时约束挂号状态、候诊状态、财务补充和病案 blocking 规则。
+
+`QueueTicket` 是候诊票实体，承担队列号、叫号、过号、重叫、接诊和结束状态。它通过 `QueueChangedEvent` 通知患者端和医生端刷新。
+
+`VisitCase` 是一次门诊就诊主索引，承担患者、接诊医生、科室、挂号引用、主阶段和归档线索。它属于 `outpatient-service`，只保存跨流程索引和总体阶段，不吞并各子流程状态。
+
+`VisitCaseCreationPolicy` 是就诊主索引创建策略接口，封装从 `RegistrationPaidEvent` 到 `VisitCase` 的幂等创建、排班快照校验、患者快照绑定和预问诊授权触发。它独立为策略接口，是因为医生接诊前的补偿创建、事件重放和人工处理都必须复用同一套业务约束。
+
+`InitialConsultationRecord` 是初诊记录实体，承载医生首轮接诊事实，是 AI 辅助诊断、检查检验建议、处置建议、病历生成和病案归档的输入真相。
+
+`DiagnosisRecord` 是诊断确认实体，承担诊断文本、编码、依据、版本和更正关系。处方、病历和病案均读取最新有效诊断记录。
+
+`VisitOverview` 是读模型，聚合挂号、候诊、医嘱、支付、医技、处置、处方、药房、病历、病案和通知摘要。它不是聚合根，前端用它恢复长流程页面。
+
+### 检查、检验、处置与影像分析
+
+`ExaminationOrder`、`LabTestOrder` 和 `TreatmentOrder` 都归属 `outpatient-service`，是医生确认后的医嘱事实源。它们保留项目快照、临床目的、AI 建议来源、支付引用、执行服务引用和状态。
+
+`TreatmentOrderStatusPolicy` 是处置订单状态策略接口，封装处置订单从草稿、确认、待缴费、已支付、任务已创建、已执行、退款取消到人工处理的合法流转。它独立于检查/检验策略，是因为处置可以出现已执行后退款、部分执行或材料使用等执行侧差异。
+
+`MedicalOrderStatusPolicy` 是检查/检验医嘱状态策略接口，封装检查和检验订单从草稿到确认、缴费、执行和取消的合法流转。它采用 interface，是因为检查和检验共享状态语义但执行结果类型不同。
+
+`MedicalTechTask` 是医技执行任务，关联检查或检验订单，承担接收、开始执行、完成和取消状态。它属于 `medical-tech-service`，AI 初步报告不改变任务执行状态。
+
+`ExaminationResult` 和 `LabTestResult` 是最终结果实体，承担报告文本、结构化指标、附件引用、录入人、审核人和更正版本。最终结果由医技人员确认保存。
+
+`AiPreliminaryReport` 是检查或检验 AI 初步报告复核对象，属于 `medical-tech-service`。它保存 aiRecordId、报告草稿、风险等级、RAG 引用、人工复核状态和被采纳到最终报告的映射，不是正式检查/检验结果。
+
+`ImageAttachment` 是影像或附件元数据，承担样例图片、检查任务、存储引用、缩略图、采集部位和展示参数。教学环境可以使用示例图片或对象存储引用。
+
+`ImageAiAnalysisRecord` 是影像 AI 分析记录，承担分析类型、模型或模拟来源、发现文本、风险等级、置信度、mask/box/heatmap overlay JSON、人工复核状态和报告引用。它独立建模，是为了让影像分析既可展示叠加层，也可被医技人员复核后写入最终报告。
+
+`TreatmentExecutionTask` 是处置执行待办聚合根，属于 `treatment-service`。它由 `PaymentSucceededEvent(businessType=TREATMENT)` 幂等创建，承担接收、开始、完成、退款取消和转人工状态。
+
+`TreatmentExecutionRecord` 是处置执行事实实体，承担执行人、执行时间、执行摘要、材料使用、异常说明、有效版本和对应任务。它只在处置实际执行后生成，不能在支付成功时预先生成；记录错误通过更正生成新有效版本，不能物理删除或覆盖旧事实。
+
+`TreatmentExecutionCorrection` 是处置执行记录更正聚合，属于 `treatment-service`。它记录被更正记录、新有效记录、更正摘要、材料更正、原因、操作者、版本和更正时间；更正会把旧记录标记为 `VOIDED_BY_CORRECTION`，把新记录标记为 `CONFIRMED`，并发布 `TreatmentExecutionRecordCorrectedEvent` 刷新门诊读模型和病案资料。
+
+`TreatmentManualReviewRecord` 是处置人工处理闭合聚合，属于 `treatment-service`。它记录执行中退款、已执行后退款、材料差异或异常处置的处理结论、财务调整引用、是否允许归档、操作者、原因、版本和闭合时间。它独立于执行记录，是因为人工处理不一定改变原执行事实，但会决定病案归档 blocking 是否解除。人工处理闭合接口必须发布 `TreatmentManualReviewResolvedEvent`；服务内读模型刷新只能使用 `LocalTreatmentManualReviewReadModelUpdatedEvent`，不能替代跨服务事件。
+
+### 处方、收费、发票、日结与药房
+
+`Prescription` 是处方聚合根，承担草稿、模板来源、AI 审核绑定、医生确认、支付状态、发药状态和撤回。确认前必须有当前明细对应的 AI 审核记录，除非配置允许降级并填写人工旁路原因。
+
+`PrescriptionItem` 是处方明细实体，保存药品快照、剂量、用法、数量和 AI 建议采纳信息。它不直接引用药品当前价格作为历史费用依据。
+
+`PrescriptionTemplateApplication` 是模板套用记录，表达模板版本、套用人、套用时间、修改差异和处方引用。它让模板历史快照与处方审核衔接，避免模板变更后无法解释处方来源。
+
+`ChargeBill` 是收费单聚合根，承担业务类型、业务对象、患者、费用状态、应收金额、实收金额、退款金额、支付记录和发票引用。业务类型明确区分挂号、检查、检验、处置、处方、退药补偿等来源。
+
+`ChargeItem` 是费用明细实体，保存目录快照、单价、数量、金额、优惠或减免、业务来源和是否可退。检查、检验、处置和处方均以费用明细驱动患者缴费展示。
+
+`PaymentRecord` 是模拟支付事实，承担支付方式、支付金额、支付状态、支付时间、支付流水和收费员/患者操作来源。它属于 `billing-service`，其他服务只保存 paymentRecordId 或 chargeBillId。
+
+`RefundRecord` 是统一退款事实，覆盖挂号、检查、检验、处置、已支付未发药处方和退药退款。它与 `RefundOperationLog` 协作支撑退款申请、详情查看、人工确认、模拟处理成功、驳回、失败重试和幂等。`RefundSucceededEvent` 的唯一发布点是 `billing-service` 将 `RefundRecord` 从 `PROCESSING` 或 demo 自动处理分支推进为 `SUCCEEDED` 的同一事务；任何业务服务不得自行发布退款成功事实。
+
+`InvoiceRecord` 是模拟发票实体，承担发票号、收费单、开票状态、作废状态、日结锁定标记和打印次数。`InvoicePrintRecord` 是补打/重打历史，单独保存打印人、打印时间和原因，不改变原支付事实。
+
+`SettlementRecord` 是门诊收费日结聚合根，承担收费员、日期范围、收款汇总、退款汇总、发票汇总、差异说明、生成、确认、锁定、重算和作废。它只汇总已完成支付和已处理退款，不直接改变支付事实；导出不是主状态，也不是终态，只通过 `SettlementExportRecord`、`exportCount`、`lastExportedAt` 和导出查询体现。
+
+`SettlementAdjustment` 是日结差异调整实体，承担差异来源、金额方向、关联支付或退款、差异原因、管理员确认状态、来源日结、生效日结、业务发生日和应用模式。它不修改 `PaymentRecord` 或 `RefundRecord`，只作为日结解释、跨日调整和审计事实。`sourceSettlementId` 表示差异发现或原始归属日结，`effectiveSettlementId` 表示实际参与汇总的日结，`businessDate` 表示差异业务发生日，`adjustmentApplyMode` 区分锁定前回写当前未锁定日结、锁定后进入下一发生日日结、仅审计不参与汇总。
+
+`SettlementExportRecord` 是日结导出审计实体，承担导出类型、文件名、生成条件、导出人、导出时间、校验摘要、存储引用和是否已被作废日结引用。它让日结导出可重复下载但不可静默覆盖，并为“已导出后作废”提供审计依据。
+
+`DispenseRecord` 是发药事实，承担配药、发药、发药人、时间、退药子状态和处方引用。发药后如需退药，发药主事实保持可追溯，`dispenseReturnStatus` 从 `NONE` 进入 `RETURN_REQUESTED`、`PARTIAL_RETURNED` 或 `RETURNED`；不能删除或回滚原发药事实。
+
+`PrescriptionDispenseStatus` 是处方服务内的发药读模型值对象，表达处方主状态与药房退药后的统一口径。处方主状态在已完成发药后保持 `DISPENSED`，退药由 `dispenseReturnStatus=NONE/RETURN_REQUESTED/PARTIAL_RETURNED/RETURNED/RETURN_CANCELLED` 表达；处方详情 DTO、病案归档资料和患者处方列表都使用该子状态显示退药进度，避免把已发药事实回滚成未发药。
+
+`PharmacyReturnRecord` 是药房退药聚合根，表达退药申请、退药明细、可退条件校验、药师确认、取消、退款申请引用和退款完成引用。它通过 `PharmacyReturnRequestedEvent`、`RefundAppliedEvent`、`RefundSucceededEvent` 与 `billing-service` 协作，退药退款金额以已发药明细、可退数量和收费单可退金额为上限。
+
+### 病历病案
+
+`MedicalRecordDraft` 是 AI 或医生生成的病历草稿，允许医生编辑，不是正式病历。AI 草稿绑定 aiRecordId 和流式会话最终结果。
+
+`MedicalRecord` 是正式病历实体，承担主诉、现病史、既往史、体格检查、辅助检查、诊断、处置、处方和随访建议等结构化内容。它必须由医生确认保存。
+
+`MedicalRecordStatus` 是正式病历状态枚举，至少包含 `DRAFT`、`AI_DRAFT`、`CONFIRMED`、`ARCHIVED_READONLY`、`SUPPLEMENTED`。`DRAFT` 和 `AI_DRAFT` 只能作为医生编辑或 AI 草稿阶段，不能满足归档；`CONFIRMED` 表示医生已确认保存，是归档所需的真实完成状态；归档后进入只读语义，后续只能通过 `CaseArchiveSupplement` 或病历补充记录表达。
+
+`CaseArchive` 是病案归档聚合根，承担一次就诊资料完整性检查、归档状态、归档人、归档时间和补充说明。它通过跨服务读模型和事件判断是否存在未完成支付、退款、检查、处置、处方、发药或病历。
+
+`CaseArchiveMaterial` 是归档资料项值对象，表达资料项类型、来源服务、来源对象、完成状态、blocking/warning 级别、快照摘要和归档后补充规则。它使归档检查接口能够返回前端可展示的缺项列表。
+
+`CaseArchiveSupplement` 是归档后补充记录，避免归档后直接覆盖历史资料。
+
+### AI 能力与 Spring AI
+
+`AiInteractionRecord` 是 AI 调用记录，承担场景、业务对象、请求摘要、响应摘要、原始响应引用、Prompt 版本、模型配置、RAG 命中、流式状态、解析状态、风险等级、降级状态和人工确认状态。所有 AI 场景必须落表。
+
+`AiScene` 至少包括 `TRIAGE`、`PRE_CONSULTATION_CHAT`、`DIAGNOSTIC_ASSIST`、`ORDER_SUGGESTION`、`MEDICATION_SUGGESTION`、`PRESCRIPTION_REVIEW`、`MEDICAL_RECORD_DRAFT`、`EXAMINATION_REPORT_ASSIST`、`LAB_REPORT_ASSIST`、`IMAGE_ANALYSIS`、`SCHEDULE_SUGGESTION`。
+
+`AiScenarioService` 是场景接口族，定义各 AI 场景的业务级契约。它采用 interface，是为了让业务服务依赖稳定语义，而非依赖模型供应商。
+
+`SpringAiGateway` 是 `ai-service` 内部适配器，封装 Spring AI 的 `ChatClient`、`ChatModel`、`EmbeddingModel`、`VectorStore`、结构化输出解析和 streaming API。业务服务不能直接访问该适配器。
+
+`SpringAiConfig` 是模型配置对象，承载 provider、model、base URL、key、timeout、temperature、mock profile、stream enabled、RAG enabled、embedding model 和 vector store 配置。配置由 profile 区分真实模型、课程代理、本地模型和模拟实现。
+
+`PromptTemplateDefinition` 表达 Prompt 场景、变量、安全约束、输出 JSON schema、启停状态和归属。`PromptTemplateVersion` 表达具体版本、发布时间、发布人、发布校验结果和回滚关系。AI 调用记录必须写入模板版本。
+
+`KnowledgeDocument`、`KnowledgeChunk`、`EmbeddingJob` 和 `VectorIndexMetadata` 共同表达 RAG 工程链路。文档导入后切分为 chunk，EmbeddingJob 调用 Spring AI `EmbeddingModel` 写入 `VectorStore`，索引元数据记录模型、维度、版本和启停。
+
+`RagRetrievalService` 负责按场景、患者上下文和知识库版本检索片段，并把命中片段、分数和引用写入 AI 调用记录。业务服务只看到引用摘要，不直接操作向量库。
+
+`AiStreamSession` 是流式会话实体，承担 sessionId、aiRecordId、scene、ownerAccountId、ownerRole、createdByService、businessObjectType、businessObjectId、sequence 游标、状态、取消标记、降级标志、错误原因、最终结果引用和过期时间。它支撑前端创建、取消、重连、状态查询、最终结果查询和片段补拉。面向前端直连 SSE 的创建响应必须返回一次性 `streamAccessToken`，token claims 至少包含 `sessionId`、`ownerAccountId`、`scene`、`businessObjectType`、`businessObjectId`、`expiresAt` 和只读 scope，用于 `ai-service` 或网关校验流式读取、片段补拉、状态查询和最终结果读取的所有权。
+
+`AiStreamFragment` 是流式片段实体，保存 sequence、eventType、contentDelta、ragRefs、partialJson、timestamp 和 checksum。它让 SSE 断线后可以按 Last-Event-ID 或 sequence 补拉。
+
+`MockChatModelAdapter` 和 `MockStreamingAdapter` 是模拟实现，必须位于 `ai-service` 的 Spring AI 适配边界内。模型不支持真实流式时，模拟适配器把完整结果拆分为一致的流式事件。
+
+### AI 排班草案
+
+`ScheduleSuggestionDraft` 属于 `catalog-service`，表达一次 AI 排班建议草案。它保存请求条件、目标科室、日期范围、生成状态、aiRecordId、草案版本、冲突汇总、采纳状态、应用结果和管理员备注。草案由 `ai-service` 生成建议内容，由 `catalog-service` 保存、校验和应用。
+
+`ScheduleSuggestionItem` 是草案明细，表达建议日期、时段、医生、科室、号源、挂号费、建议依据、冲突列表、采纳状态、人工修改痕迹、应用结果和失败原因。它支持部分采纳、单条忽略和人工修改后应用。
+
+`ScheduleConflict` 是排班冲突值对象，表达医生时间冲突、科室号源冲突、停诊冲突、员工不可用、重复排班和规则冲突。它使 AI 建议与正式排班唯一约束之间有可解释的衔接。
+
+### 通知
+
+`NotificationEvent` 是跨服务通知事件，表达触发来源、eventId、目标用户、目标角色、科室、visitCase、通知类型、风险等级和 payload。它是事件而非实体，用于连接业务服务和通知服务。
+
+`NotificationRecord` 是通知落表实体，承担标题、内容、类型、目标、业务引用、已读状态和过期时间。需要可追溯或需补拉的通知必须落表。
+
+`NotificationDelivery` 是投递记录，表达某个用户或 topic 展开后的投递状态、最后尝试时间、失败原因和已读时间。
+
+`NotificationCursor` 是通知列表补拉游标值对象，表达用户、最后通知时间、最后通知 id 和方向。它使断线补拉可以稳定分页，避免只依赖前端时间戳。
+
+`WebSocketSessionRegistry` 是运行时会话注册组件，维护用户、角色、科室、visitCase topic 到 WebSocket session 的映射。它是基础设施组件，不作为业务真相。
+
+## 关键行为契约
+
+### 患者预问诊与分诊
+
+患者预问诊由 `patient-service` 暴露 BFF/业务编排接口。前端先创建 `PreConsultationSession`，再追加患者消息；当患者请求分诊时，`patient-service` 调用 `ai-service` 的 `TRIAGE` 场景，并把 aiRecordId、推荐科室、推荐医生、推荐理由、紧急程度和摘要写回会话。`/api/ai/triage` 是服务间或网关受控 AI 场景接口，不作为患者端直接维护会话状态的入口。
+
+患者确认挂号时，挂号请求携带 `preConsultationSessionId` 和可选 `triageResultId`。挂号成功后由事件把会话绑定到 `registrationId` 和 `visitCaseId`。医生端读取预问诊摘要时通过 `outpatient-service` 或 `patient-service` 授权接口获取，只允许当前接诊医生、授权科室医生和管理员查看。
+
+预问诊会话状态包括 `CREATED`、`COLLECTING`、`TRIAGE_RUNNING`、`TRIAGE_COMPLETED`、`DEGRADED_COMPLETED`、`BOUND_REGISTRATION`、`BOUND_VISIT`、`CLOSED`。消息追加只允许在 `CREATED`、`COLLECTING`、`TRIAGE_COMPLETED` 和 `DEGRADED_COMPLETED` 状态发生；触发分诊时状态转为 `TRIAGE_RUNNING`，完成后写入 `triageResult`、`summary`、`aiRecordId` 和 `ragRefs`。AI 不可用时，`patient-service` 仍保存会话和患者输入，返回 `DEGRADED_COMPLETED`，允许患者手工选择科室和医生继续挂号。
+
+患者资料与预问诊是患者端主流程入口。患者注册默认由 `patient-service` 编排：先以手机号和身份证号校验患者档案唯一性，再调用 `auth-service` 的账号预占用接口校验登录名或手机号唯一性，随后在本地事务创建 `PatientProfile(PENDING_ACCOUNT_BIND)` 和注册幂等记录，最后以 service token 调用 `auth-service` 创建账号并绑定 patientId。`auth-service` 是 accessToken 唯一签发方，`patient-service` 只透传登录 token 或返回需要重新登录的状态。
+
+患者注册的事务边界不跨库。`patient-service` 本地档案提交成功而账号绑定失败时，档案进入 `ACCOUNT_BIND_FAILED`，返回 `accountBindingRetryToken` 和 `bindingRetryApi`，不签发 accessToken；前端提示稍后重试或由管理员处理。重复注册以 `phone + idNo`、`clientRequestId` 和账号名作为幂等业务键：相同资料重复请求返回既有 patientId；手机号冲突返回 `PATIENT_PHONE_CONFLICT`；身份证冲突返回 `PATIENT_ID_NO_CONFLICT`；账号已被其他患者占用返回 `ACCOUNT_ALREADY_BOUND_OTHER_PATIENT`。`POST /api/patient/account-binding/retry` 复用原注册上下文重试账号创建，成功后由 `auth-service` 签发 token 并返回给 `patient-service` 透传。
+
+### 挂号、收费与候诊
+
+`registration-service` 校验排班快照并创建挂号，随后请求 `billing-service` 创建挂号收费单。患者或收费员完成模拟支付后，`billing-service` 发布 `PaymentSucceededEvent`，payload 中标明 businessType 为 `REGISTRATION`、businessId、chargeBillId、paymentRecordId、patientId、amount 和支付来源。`registration-service` 幂等创建候诊票并发布 `RegistrationPaidEvent`；`outpatient-service` 只通过该事件创建 `VisitCase`，并发布 `VisitCaseCreatedEvent`。医生叫号接口可在 `visitCaseId` 尚未创建时返回 `EVENT_PENDING`，接诊接口必须有 `visitCaseId`；若事件延迟，医生端可触发后台补偿查询 `GET /api/outpatient/visits/by-registration/{registrationId}` 或由服务间补偿接口重放创建。
+
+退号时，`registration-service` 判断挂号支付、收费单和候诊接诊状态。未支付退号固定采用唯一默认路径：若不存在收费单，`registration-service` 在本地事务内把 `Registration` 推进为 `CANCELLED` 并发布 `RegistrationCancelledEvent(cancelPath=UNPAID_LOCAL_CANCEL)`；若已经存在未支付 `ChargeBill`，`registration-service` 先以 service token 同步调用 `billing-service` 的取消未支付收费单命令，`billing-service` 在取消事务中发布 `ChargeBillCancelledEvent`，同步调用成功后 `registration-service` 再提交本地取消并发布 `RegistrationCancelledEvent(cancelPath=UNPAID_BILL_CANCELLED)`。`billing-service` 不消费 `RegistrationCancelledEvent` 执行收费单取消写操作，避免事件和同步命令双路径写入。同步取消收费单失败时，挂号保持原 `WAIT_PAY`，只记录 `cancelStatus=BILL_CANCEL_FAILED_RETRYABLE`，退号 API 返回 `chargeBillCancelStatus=FAILED_RETRYABLE` 和 `availableActions=RETRY_CANCEL/CONTACT_CASHIER`，不发布 `RegistrationCancelledEvent`；后台补偿以 `registrationCancel:{registrationId}:{chargeBillId}:{reasonCode}` 为幂等键重试同一命令。已支付但未接诊的退号先进入 `CANCEL_REQUESTED/REFUNDING`，由 `billing-service` 处理退款；`RefundSucceededEvent(businessType=REGISTRATION)` 到达后，`registration-service` 幂等推进 `Registration=CANCELLED`、`QueueTicket=CANCELLED`，再发布 `RegistrationCancelledEvent(cancelPath=PAID_REFUND_SUCCEEDED)` 和 `QueueChangedEvent`。退款被驳回时挂号解除退款中状态并保留原候诊或已支付状态，返回可继续候诊或重新申请；退款失败时保持 `REFUND_FAILED`，允许收费员重试或人工关闭；已接诊、已进入 `IN_VISIT` 或已产生后续医嘱的挂号不能自动取消，只能进入 `MANUAL_REVIEW_REQUIRED` 并创建 `RegistrationCancelManualReview`。
+
+退号人工处理必须通过 `POST /api/registrations/{registrationId}/cancel-manual-reviews/{reviewId}/resolve` 闭合。结论包括 `APPROVE_CANCEL_WITH_REFUND_REF`、`APPROVE_CANCEL_NO_REFUND`、`REJECT_AND_RESTORE_QUEUE`、`REJECT_KEEP_VISITING`、`MARK_COMPLETED_WITH_FINANCIAL_NOTE`。处理结论需要记录操作者、原因、财务引用、是否取消挂号、是否恢复原候诊/就诊状态和是否允许归档。允许状态转移为 `MANUAL_REVIEW_REQUIRED -> CANCELLED/PAID/QUEUED/VISITING/COMPLETED`；结论为最终取消时发布 `RegistrationCancelledEvent(cancelPath=MANUAL_REVIEW_APPROVED)` 和必要的 `QueueChangedEvent`，结论为恢复时只发布 `QueueChangedEvent` 或本地审计事件，不发布取消事件。病案归档对 `MANUAL_REVIEW_REQUIRED` 视为 blocking；人工结论 `allowArchive=true` 且目标状态为 `COMPLETED` 或存在明确取消闭合时解除 blocking，否则继续作为 warning 或 blocking 展示。
+
+### 医生坐诊、医嘱与处置
+
+医生端可以通过 `outpatient-service` 工作台看到候诊队列读模型，但候诊票的叫号、过号、重叫、接诊和结束写入唯一归属 `registration-service`。若保留 outpatient 前端入口，它只能作为 BFF 以 service token 调用 `registration-service` 的队列接口，必须原样传递 `Idempotency-Key`、`traceId` 和操作者身份；BFF 调用失败时按下游错误码透传 `EVENT_PENDING`、`QUEUE_STATE_CONFLICT`、`DOWNSTREAM_UNAVAILABLE`，不在本地写 `QueueTicket`。接诊动作先由 `registration-service` 将 `QueueTicket` 写为 `IN_VISIT`，再由 `outpatient-service` 查询或补偿创建 `VisitCase`；`visitCaseId` 未就绪时返回 `EVENT_PENDING`，医生端可重试或触发服务间补偿，禁止前端伪造就诊主索引。保存初诊后，医生可调用 AI 辅助诊断与医嘱建议。`ai-service` 返回可审核建议，医生选择采纳、修改、拒绝或手工覆盖。正式检查、检验和处置订单由 `outpatient-service` 创建并成为事实源。
+
+检查、检验和处置订单创建后进入医生确认和待缴费状态。`outpatient-service` 发布统一 `MedicalOrderConfirmedEvent`，payload 中用 orderType 区分 `EXAMINATION`、`LAB_TEST`、`TREATMENT`，并包含订单 id、项目快照、金额、visitCaseId、patientId 和医生信息。`billing-service` 据此创建费用。支付成功事件仍以 businessType 区分检查、检验和处置，执行侧服务据此创建任务。
+
+处置订单的执行由 `treatment-service` 负责。它只在收到 `PaymentSucceededEvent(businessType=TREATMENT)` 后创建 `TreatmentExecutionTask`，并发布 `TreatmentTaskCreatedEvent`。执行人员接收、开始、完成后发布 `TreatmentCompletedEvent`。`outpatient-service` 消费事件更新处置订单读模型为已完成，并把处置记录纳入 `VisitOverview` 和病案归档资料。
+
+处置执行记录更正通过 `POST /api/treatment/execution-records/{recordId}/corrections` 完成。更正请求必须包含 `correctedSummary`、`materialsUsed`、`correctionReason`、`operatorId` 和 `version`；服务端创建新有效记录并返回 `newRecordId`、`voidedRecordId`。更正会发布 `TreatmentExecutionRecordCorrectedEvent`，`outpatient-service` 更新处置读模型中的最新有效执行摘要，`medical-record-service` 刷新未归档病案资料或在已归档病案上追加 `CaseArchiveSupplement`。
+
+退款成功时，`treatment-service` 消费 `RefundSucceededEvent(businessType=TREATMENT)`。若任务尚未开始，任务转为 `CANCELLED` 并发布 `TreatmentCancelledEvent`，`outpatient-service` 将处置订单转为 `REFUNDED`。若任务已开始但未完成，任务转为 `MANUAL_REVIEW_REQUIRED`，由收费员或管理员处理是否允许部分退款。若任务已完成，执行事实不撤销，退款只作为财务调整和病案补充资料，不把处置订单回滚为未执行。
+
+处置人工处理闭合必须通过 `POST /api/treatment/tasks/{taskId}/manual-review/resolve` 完成并发布 `TreatmentManualReviewResolvedEvent`。若请求 `allowArchive=false`，`medical-record-service` 消费后继续保留 blocking 项，并在 `CaseArchiveMaterial` 中显示处理结论和跳转入口。若结论类型要求财务调整但缺少 `financialAdjustmentRef`，`treatment-service` 拒绝闭合并返回 `FINANCIAL_ADJUSTMENT_REQUIRED`；若消费端发现引用的日结调整尚未确认，则将 Inbox 置为可重试或 warning，不解除归档 blocking。若人工结论被更正，必须新建更正版本并再次发布 `TreatmentManualReviewResolvedEvent`，消费者按 `manualReviewId + version` 更新读模型，只保留最高版本为当前结论。
+
+### 检查、检验、AI 初步报告与影像分析
+
+检查或检验支付成功后，`medical-tech-service` 创建 `MedicalTechTask`。医技人员接收、开始执行后，可调用检查 AI 初步报告、检验 AI 初步报告或影像 AI 分析。AI 初步报告输入为订单快照、任务信息、结构化指标、附件摘要、影像元数据或患者上下文；输出为初步报告、风险等级、引用知识片段、aiRecordId 和人工复核状态。
+
+AI 初步报告必须经过独立复核接口闭合。`AiPreliminaryReport` 状态包括 `GENERATING`、`READY_FOR_REVIEW`、`ADOPTED`、`MODIFIED_ADOPTED`、`REJECTED`、`SUPERSEDED`，复核动作包括 `ADOPT`、`MODIFY`、`REJECT`。采纳或修改采纳时，`medical-tech-service` 可根据报告生成结果草稿，返回 `adoptedResultDraftId` 并把草稿绑定到任务；拒绝时只保留 AI 记录、原因和复核审计，不允许直接写入最终结果。复核接口使用 `version` 和 `Idempotency-Key` 防止重复采纳，同一份报告只能产生一个当前有效的采纳草稿。
+
+影像 AI 分析保存为 `ImageAiAnalysisRecord`，包括 findingText、riskLevel、confidence、overlayJson、overlaySchemaVersion、overlayCoordinateSystem、source、reviewStatus 和 aiRecordId。非流式模式由 `medical-tech-service` 同步调用 `ai-service` 后一次性写入 finding 与 overlay；流式模式先创建 `ImageAiAnalysisRecord(GENERATING)`，再以 `scene=IMAGE_ANALYSIS`、`businessObjectType=IMAGE_ATTACHMENT`、`businessObjectId=imageId`、`analysisId` 写入 `AiStreamSession` 授权快照，文本说明按 SSE 片段展示，overlay 只允许在 final payload 中出现。`AiStreamCompletedEvent(scene=IMAGE_ANALYSIS)` 固定由 `medical-tech-service` 消费并写回同一条分析记录，payload 必须直接包含 `analysisId`，或保证可通过 `businessObjectType=IMAGE_ATTACHMENT + businessObjectId=imageId + sessionId` 唯一查询到 `ImageAiAnalysisRecord`。写回幂等键为 `imageAnalysis:{analysisId}:{sessionId}:final:{finalVersion}`；重复 completion 只返回既有写回结果；记录缺失进入可重试 Inbox，重试耗尽后死信并保留运维入口；overlay 解析失败时记录进入 `PARSE_FAILED_REVIEWABLE` 并保留 raw final；通知副作用只在首次成功写回或高风险识别时触发。前端不能直接把 final overlay 写入业务库，只能展示片段并调用复核接口。医技人员可以采纳、修改或拒绝 AI 结果；只有最终保存的 `ExaminationResult` 或 `LabTestResult` 才作为正式报告进入门诊医生端。
+
+影像 overlay schema 固定为版本化 JSON：包含 `schemaVersion`、`coordinateSystem=PIXEL/NORMALIZED`、`imageWidth`、`imageHeight`、`layers`、`boxes`、`masks`、`heatmaps`、`labels`、`confidence` 和 `checksum`。final 解析失败时，`ImageAiAnalysisRecord` 进入 `PARSE_FAILED_REVIEWABLE`，保留 findingText、rawFinalRef 和错误摘要，overlayJson 为空，医技人员仍可人工填写或重新发起分析；复核接口的前置状态为 `READY_FOR_REVIEW`、`PARSE_FAILED_REVIEWABLE` 或 `DEGRADED_READY_FOR_REVIEW`。
+
+结果完成事件刷新医生端、患者端和病案读模型，并触发 WebSocket 通知。若通知失败，医生端仍可通过 `VisitOverview` 看到最终结果。
+
+医技任务取消是跨服务事实。退款成功或授权人工取消未开始任务时，`medical-tech-service` 将任务置为 `CANCELLED` 并发布 `MedicalTechTaskCancelledEvent`，payload 至少包含 `taskId`、`orderId`、`orderType`、`visitCaseId`、`refundRecordId`、`cancelReason`、`cancelledAt`。`outpatient-service` 消费后把检查/检验订单读模型推进为退款取消或已取消，`medical-record-service` 将对应病案资料项标记为 pass 或 warning，`notification-service` 推送患者端和医生端状态变化。已进入 `IN_PROGRESS` 或 `COMPLETED` 的任务不能通过取消事件回滚，只能走结果更正或人工退款说明。
+
+### 处方、模板、AI 审核、收费与药房
+
+医生可从公共、科室或个人处方模板生成处方草稿。套用模板时，`prescription-service` 通过 `catalog-service` 获取模板版本和药品快照，并保存 `PrescriptionTemplateApplication`。处方模板的维护、发布、停用和可见范围归属 `catalog-service`；处方草稿、审核和确认归属 `prescription-service`。
+
+处方审核通过 `ai-service` 的 `PRESCRIPTION_REVIEW` 场景完成，高风险结果由 `ai-service` 统一发布 `AiHighRiskDetectedEvent`，`notification-service` 再生成通知；业务服务只绑定风险结论和人工说明，不自行发明高风险跨服务事件。医生确认处方后，`prescription-service` 发布 `PrescriptionConfirmedEvent`，`billing-service` 创建处方费用。患者支付成功后，事实事件只能由 `billing-service` 发布 `PaymentSucceededEvent(businessType=PRESCRIPTION)`。
+
+本轮完整交付固定采用唯一可验收路径：`billing-service -> PaymentSucceededEvent(businessType=PRESCRIPTION) -> prescription-service -> PrescriptionPaidEvent -> pharmacy-service`。`PrescriptionPaidEvent` 只能由 `prescription-service` 在消费支付事实、更新本地处方支付读模型后发布；`pharmacy-service` 只消费 `PrescriptionPaidEvent` 创建待发药记录，不直接消费处方支付的 `PaymentSucceededEvent` 建单。省略派生事件的教学裁剪方案只允许写入附录或降级说明，不属于本轮默认实现、最小验收脚本或事件测试路径。发药记录唯一键为 `prescriptionId + paymentRecordId`，重复事件只返回既有发药记录。
+
+处方未支付撤回只允许在 `DRAFT`、`AI_REVIEWED`、`CONFIRMED` 或 `WAIT_PAY` 且未支付时发生。`PrescriptionWithdrawnEvent` 是撤回事实，`billing-service` 消费后只取消未支付收费单并发布 `ChargeBillCancelledEvent`；若收费单已经支付、退款中或日结锁定，则 Inbox 返回状态冲突并由处方侧保持 `WITHDRAW_FAILED_NEED_REFUND` 或提示走退款。
+
+已支付未发药退款的默认闭环是：`prescription-service` 申请退款，`billing-service` 成功后发布 `RefundSucceededEvent(businessType=PRESCRIPTION)`，`pharmacy-service` 取消 `PENDING/PREPARING/READY` 的未发药记录并发布 `DispenseCancelledEvent`，`prescription-service` 消费后写 `Prescription.status=REFUNDED` 并发布 `PrescriptionRefundCompletedEvent`。`medical-record-service` 消费 `PrescriptionRefundCompletedEvent` 后将处方资料项标记为退款闭合；若药房已发药，则 `pharmacy-service` 拒绝取消并要求走退药链路。
+
+退药由药房发起，`pharmacy-service` 先校验 `DispenseRecord` 已发药、未重复退药、退药数量不超过已发数量、药品仍可退、处方未归档阻塞或允许归档后补充。申请成功后创建 `PharmacyReturnRecord`，把 `DispenseRecord.dispenseReturnStatus` 写为 `RETURN_REQUESTED`，发布 `PharmacyReturnRequestedEvent`，并以 service token 调用 `billing-service` 退款申请或等待 `billing-service` 消费事件创建 `RefundRecord`。药师确认退药后如退款成功，`pharmacy-service` 消费 `RefundSucceededEvent(businessType=PHARMACY_RETURN)`，按退药数量写入 `PARTIAL_RETURNED` 或 `RETURNED`、发布 `PharmacyReturnCompletedEvent`，`prescription-service` 消费后保持 `Prescription.status=DISPENSED` 并更新 `dispenseReturnStatus`、`returnedItems`、`refundRecordId` 和可归档摘要；`medical-record-service` 将退药事实纳入发药资料项。若取消退药，则 `PharmacyReturnRecord` 进入 `CANCELLED`，`dispenseReturnStatus` 回到 `NONE` 或前一部分退药状态，保留取消审计。
+
+### 收费、发票和日结闭环
+
+收费单创建来源有两类：业务服务同步请求创建费用，或业务服务发布费用创建事件后由 `billing-service` 消费创建。挂号可使用同步创建以便立即返回支付入口；检查、检验、处置和处方优先使用事件创建以降低耦合。无论来源如何，`billing-service` 都以 businessType、businessId 和 Idempotency-Key 保证不重复创建。
+
+支付成功事件 payload 必须区分 `REGISTRATION`、`EXAMINATION`、`LAB_TEST`、`TREATMENT`、`PRESCRIPTION` 和 `PHARMACY_RETURN_ADJUSTMENT`，并包含 chargeBillId、paymentRecordId、patientId、visitCaseId、amount、paidAt、operatorRole 和 itemSnapshots。下游执行服务只根据明确 businessType 创建对应任务。
+
+发票由 `billing-service` 在支付成功后按配置自动生成或由收费员手动生成。发票详情、补打、重打、作废和打印历史均通过独立接口管理。日结由收费员或管理员按日期、收费员和收款方式生成，汇总支付、退款、发票和差异说明；日结生成后不修改支付事实，只保存汇总快照和导出记录。
+
+日结锁定前，允许对纳入期间内的费用进行支付、退款、发票补打、发票作废、差异调整和重算。差异调整创建请求必须形成 `SettlementAdjustment(DRAFT)`，字段口径固定为 `sourceSettlementId`、`businessDate`、`adjustmentApplyMode`、可选 `effectiveSettlementId`、`adjustmentType`、`amount`、`direction`、`sourceRef`、`reason` 和 `evidenceRefs`；服务端响应同时返回按当前日结锁定状态计算出的目标日结建议、是否可参与汇总和后续动作。管理员确认后调整进入 `CONFIRMED` 并发布 `SettlementAdjustmentConfirmedEvent`；若 `sourceSettlementId` 指向未锁定日结且 `adjustmentApplyMode=CURRENT_UNLOCKED_SETTLEMENT`，确认后回写当前日结汇总并要求重算；若来源日结已锁定或调整发生在跨日退款后，`adjustmentApplyMode=NEXT_OPEN_SETTLEMENT`，确认后只参与下一次符合 `businessDate` 或退款发生日的未锁定日结，`effectiveSettlementId` 在汇总时写入；若仅用于解释差异，`adjustmentApplyMode=AUDIT_ONLY`，不进入汇总金额。确认响应必须返回 `sourceSettlementId`、`businessDate`、`adjustmentApplyMode`、`effectiveSettlementId`、`includedInSummary`、`targetSettlementStatus`、`nextAction` 和 `voidedByAdjustmentId`。日结锁定后，禁止修改已纳入日结的支付事实、发票作废和原期间重算；允许发票补打但补打记录挂到补打发生日；允许跨日退款，但退款归属退款发生日的日结，或在原日结上生成只读调整项。已确认调整被作废时，若尚未进入任何 `effectiveSettlementId` 可直接置为 `VOIDED`；若已进入有效日结，只能新增方向相反的冲销调整。日结详情 DTO、导出 DTO、调整创建/确认响应和 `SettlementAdjustmentConfirmedEvent` payload 必须使用同一字段口径。
+
+### 病历病案
+
+医生调用 AI 病历生成获得草稿。草稿支持流式输出，医生编辑确认后保存正式病历。`medical-record-service` 进行完整性检查，确认挂号、医技、处置、处方、支付、发药、退款和病历均闭合后归档。
+
+归档时读取各服务状态或本地事件读模型。未完成支付、退款处理中、检查/检验结果未完成、处置未执行、处方未发药或正式病历缺失是 blocking item；通知失败、AI 降级、RAG 命中为空是 warning item。
+
+### AI 流式响应
+
+前端先调用业务服务或 `ai-service` 的 AI 流式会话创建接口，获得 sessionId、aiRecordId、SSE URL 和必返 `streamAccessToken`。SSE URL 固定为经网关访问的相对路径 `/api/ai/stream-sessions/{sessionId}/events`，开发和演示环境不再使用独立 `/sse` 前缀；前端通过原 Axios base URL 的同源网关建立 EventSource 或 fetch streaming 连接。`streamAccessToken` 是只读、短期、一次性或短期可复用的流式访问授权，必须绑定 `sessionId`、`ownerAccountId`、`scene`、`businessObjectType`、`businessObjectId`、`expiresAt` 和 scope；浏览器原生 EventSource 以 query 参数携带，支持 header 的实现也可同时携带 JWT header。`ai-service` 或网关以该 token 校验会话所有权，患者只能读取本人会话，医生/医技按业务授权快照读取，管理员按审计权限读取，服务间调用使用 service token。随后通过 SSE 连接接收 `start`、`chunk`、`citation`、`partial-json`、`final`、`error`、`cancelled`、`done` 事件。每个事件都有递增 sequence，前端按 sequence 缓存并展示。
+
+用户取消时调用取消接口，`AiStreamSession` 从 `STREAMING` 转为 `CANCEL_REQUESTED`，模型适配器停止或忽略后续片段，最终转为 `CANCELLED` 并产生 `cancelled` 和 `done` 事件。SSE 断线后，前端以 `Last-Event-ID` 或 last sequence 调用片段补拉接口，再重连或直接查询最终结果。模型完成、解析失败、降级完成和用户取消都必须写入 `AiInteractionRecord` 和 `AiStreamSession`。
+
+### Prompt 模板与 RAG 管理
+
+Prompt 模板由 `ai-service` 管理。管理员创建模板草稿，完成变量、输出 schema、安全提示和场景权限配置后发起发布校验。发布校验必须检查必填变量、JSON schema、场景绑定、禁用词和回归样例。发布成功后新版本成为该场景默认版本；回滚时生成回滚关系并把默认版本指向旧版本，不删除历史版本。
+
+知识库由 `ai-service` 管理。管理员导入文档后，文档进入解析、切分、Embedding、索引构建、启用或失败重试状态。Embedding 必须通过 Spring AI `EmbeddingModel`，向量写入通过 Spring AI `VectorStore` 或模拟向量存储适配器。业务 AI 场景只能使用已启用的知识库版本。检索测试接口必须返回 chunkRefs、score、sourceDocument 和可展示引用摘要。
+
+### AI 医生排班
+
+管理员在管理端选择科室、日期范围、医生可用时间、历史挂号量、历史接诊量和规则约束，调用 `catalog-service` 创建排班建议任务。`catalog-service` 组装目录上下文并调用 `ai-service` 的 `SCHEDULE_SUGGESTION` 场景。`ai-service` 生成结构化建议并返回 aiRecordId；`catalog-service` 保存 `ScheduleSuggestionDraft` 和 `ScheduleSuggestionItem`，执行冲突校验并标记每条建议的可采纳性。
+
+管理员可编辑草案、部分采纳、忽略单条建议或重新校验冲突。应用时由 `catalog-service` 使用正式排班唯一约束和乐观锁写入 `DoctorSchedule`。成功和失败结果回写到草案，并发布 `ScheduleSuggestionAppliedEvent`。
+
+排班草案生成、流式中断和页面刷新都以 `ScheduleSuggestionDraft` 为恢复锚点。`POST /api/catalog/schedule-suggestions` 在流式模式下必须先在 `catalog-service` 创建 `ScheduleSuggestionDraft(GENERATING)` 并提交本地事务，再以 `businessObjectType=SCHEDULE_SUGGESTION_DRAFT`、`businessObjectId=draftId` 调用 `ai-service` 创建流式会话，随后立即返回 `draftId`、`status/generationStatus`、`aiRecordId`、`streamSessionId`、`sseUrl`、`streamAccessToken`、`draftVersion`、`readonly=false` 和 `availableActions`。前端收到流式响应后可直接连接 `sseUrl` 展示生成片段；若页面刷新、SSE 断线或创建响应已返回但前端未成功连接，则先调用草案详情接口恢复 `streamSessionId`、`generationStatus` 和已解析明细，再按 `streamSessionId` 补拉片段或重连 SSE。非流式模式也先创建草案，再调用 AI 并把 final 解析为明细，响应中 `streamSessionId` 固定为空，`generationStatus` 明确为 `COMPLETED`、`DEGRADED_EDITABLE` 或 `GENERATE_FAILED_EDITABLE`。
+
+`AiStreamCompletedEvent(scene=SCHEDULE_SUGGESTION)` 或非流式响应 final 由 `catalog-service` 幂等解析为 `ScheduleSuggestionItem`，去重键为 `draftId + aiRecordId + finalVersion`。重复 final 只返回既有明细版本；解析失败时草案进入 `GENERATE_FAILED_EDITABLE`，保留 raw final 引用并允许管理员手工编辑或重试；用户取消时草案进入 `CANCELLED` 且只读；模型降级时草案进入 `DEGRADED_EDITABLE`，允许管理员继续编辑、校验和部分应用。管理员稍后进入页面时先查询草案详情和明细，再按 streamSessionId 补拉 AI 片段或按 aiRecordId 查看最终记录；已应用草案只读，未应用且未取消草案可继续编辑、重新校验、部分应用或废弃。
+
+## 最小可编码 API 契约
+
+### 通用契约
+
+所有前端接口经网关使用 `/api/{domain}/...`。统一响应结构包含 `code`、`message`、`data`、`traceId`、`timestamp`，错误响应额外包含 `error.service`、`error.stage`、`error.reason`、`error.retryable`、`error.requiredAction` 和可选 `error.permissionsVersion`。分页请求使用 `page`、`size`、`sort`，筛选参数按业务字段命名。创建、确认、支付、退款、发药、归档、AI 调用、AI 流式会话和排班应用接口必须携带 `Idempotency-Key`。常见错误码包括 `AUTH_REQUIRED`、`TOKEN_EXPIRED`、`TOKEN_REVOKED`、`PERMISSION_VERSION_EXPIRED`、`ROLE_SWITCH_REQUIRED`、`FORBIDDEN`、`SERVICE_AUTH_REQUIRED`、`SERVICE_SCOPE_DENIED`、`VALIDATION_FAILED`、`NOT_FOUND`、`STATE_CONFLICT`、`IDEMPOTENCY_REPLAY`、`DOWNSTREAM_UNAVAILABLE`、`AI_DEGRADED`、`EVENT_PENDING`。
+
+网关和下游服务的鉴权错误优先级固定为：网关无法解析或 token 过期时返回 `AUTH_REQUIRED/TOKEN_EXPIRED`，不转发下游；网关角色路由不匹配时返回 `ROLE_SWITCH_REQUIRED` 或 `FORBIDDEN`；下游方法级授权失败时保留下游 `service` 和 `reason` 并返回 `FORBIDDEN`；下游发现 `permissionsVersion` 落后时返回 `PERMISSION_VERSION_EXPIRED`，前端先用 refresh token 换取新 token，失败再跳登录；服务间 token 失败只返回给调用服务或网关运维视图，不暴露内部密钥细节。角色切换必须调用 `auth-service` 重新签发 token，旧 token 在网关和业务服务缓存中按 permissionsVersion 或 tokenVersion 拒绝。
+
+Axios 拦截器状态机为 `READY -> REFRESHING -> RETRYING -> READY` 或 `READY -> LOGIN_REQUIRED`。收到 `TOKEN_EXPIRED` 时单飞刷新 token 并重放安全请求；收到 `PERMISSION_VERSION_EXPIRED` 时刷新权限和菜单后重放当前 GET 或提示重新提交写操作；收到 `ROLE_SWITCH_REQUIRED` 时跳转角色选择页；收到 `FORBIDDEN` 时显示无权限并刷新路由守卫缓存；收到 `DOWNSTREAM_UNAVAILABLE` 或 `EVENT_PENDING` 时页面展示可重试状态并补拉对应详情。Vue Router 守卫只依据 `authStore.activeRole`、`permissionStore.permissionsVersion` 和菜单权限决定是否进入页面，页面内操作仍以接口返回为准。
+
+列表接口的响应 data 统一为 `items`、`page`、`size`、`total`、`sort`、`filtersApplied`。筛选枚举至少包括业务类型、状态、角色、科室、医生、日期范围、风险等级、是否已读、是否已归档。
+
+### 患者资料与预问诊 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 状态/权限/幂等 | AI 关联与降级 |
+|---|---|---|---|---|---|
+| `POST /api/patient/register` | 匿名、收费员 | `name`、`gender`、`birthDate`、`phone`、`idNo`、`password` 或 `accountBindingMode`、`allergyHistory`、`pastHistory` | `patientId`、`accountId`、`profileStatus`、`accountBindingStatus`、`accessToken` 可选 | 需要幂等；匿名注册后只能访问本人档案；收费员可创建线下患者档案 | 不调用 AI；账号绑定失败返回 `ACCOUNT_BIND_FAILED` 并允许重试 |
+| `POST /api/patient/account-binding/retry` | 匿名持重试令牌、收费员、管理员 | `patientId`、`accountBindingRetryToken` 或管理员凭证、`clientRequestId` | `patientId`、`accountId`、`accountBindingStatus=BOUND`、`accessToken` 可选、`retryCount` | 需要幂等；只重试 `ACCOUNT_BIND_FAILED` 档案；accessToken 仍由 `auth-service` 签发后透传 | `ACCOUNT_BIND_CONTEXT_EXPIRED`、`ACCOUNT_ALREADY_BOUND_OTHER_PATIENT`、`PATIENT_PHONE_CONFLICT` |
+| `GET /api/patient/profile` | 患者 | 无或 `patientId` | `patientId`、`basicInfo`、`allergyHistory`、`pastHistory`、`contact`、`profileVersion` | 患者只能读本人；管理员和收费员使用管理查询接口 | 不涉及 AI |
+| `PATCH /api/patient/profile` | 患者、收费员、管理员 | `basicInfo`、`allergyHistory`、`pastHistory`、`contact`、`profileVersion` | `patientId`、`profileVersion`、`updatedAt` | 需要幂等；乐观锁；患者只能改本人非受限字段 | 档案变化不回写既有 AI 记录，只影响后续调用输入 |
+| `POST /api/patient/pre-consultations` | 患者、收费员 | `patientId`、`chiefComplaint`、`visitPurpose`、`initialSymptoms`、`source` | `sessionId`、`status=CREATED`、`patientSnapshot`、`createdAt` | 需要幂等；患者只能为本人创建；收费员可代建但需记录操作者 | 不调用 AI；为后续 AI 记录预留 `businessObjectType=PRE_CONSULTATION_SESSION` |
+| `POST /api/patient/pre-consultations/{sessionId}/messages` | 患者、收费员 | `role`、`content`、`structuredSymptoms`、`clientMessageNo`、`attachments` 可选 | `messageId`、`sessionId`、`status`、`sequence`、`acceptedAt` | 需要幂等；状态必须允许追加；`clientMessageNo` 防重复 | 可记录 `aiRecordId` 为空的人工消息；AI 降级不影响消息保存 |
+| `POST /api/patient/pre-consultations/{sessionId}/triage` | 患者、收费员 | `streamMode`、`ragEnabled`、`preferredDepartmentId` 可选、`clientRequestId` | 非流式返回 `preConsultationSessionId`、`triageResultId`、`aiRecordId`、`status`、`recommendedDepartments`、`recommendedDoctors`、`urgencyLevel`、`summary`、`ragRefs`、`aiStreamSessionId=null`；流式返回 `preConsultationSessionId`、`aiStreamSessionId`、`aiRecordId`、`sseUrl=/api/ai/stream-sessions/{aiStreamSessionId}/events`、`streamAccessToken`、`streamStatusUrl`、`finalResultUrl`、`status=TRIAGE_RUNNING` | 需要幂等；状态转为 `TRIAGE_RUNNING`；完成后为 `TRIAGE_COMPLETED` 或 `DEGRADED_COMPLETED` | 默认实现固定为 `patient-service` 编排并返回 `ai-service` 创建的流式会话信息，不提供 patient-service 代理 SSE；模型失败返回降级摘要和手工挂号提示 |
+| `GET /api/patient/pre-consultations/{sessionId}` | 患者、医生、管理员 | `includeMessages`、`includeAiRefs` | `sessionId`、`status`、`messages` 可选、`triageResult`、`summary`、`bindingRefs`、`aiRecordIds` | 患者读本人；医生仅在已绑定本次接诊或授权科室后读取；管理员按权限读取 | 返回 AI 记录引用，不暴露模型密钥、原始 Prompt 或内部向量库细节 |
+| `POST /api/patient/pre-consultations/{sessionId}/bind-registration` | `registration-service` 服务间、患者 | `registrationId`、`triageResultId` 可选、`patientId`、`idempotencyKey` | `sessionId`、`status=BOUND_REGISTRATION`、`registrationId` | 服务间 scope `patient.preconsultation.bind`；患者只能绑定本人新挂号 | 绑定 aiRecordId 到挂号快照；若分诊降级仍允许绑定 |
+| `POST /api/patient/pre-consultations/{sessionId}/bind-visit` | `outpatient-service` 服务间 | `visitCaseId`、`registrationId`、`doctorId`、`departmentId` | `sessionId`、`status=BOUND_VISIT`、`visitCaseId`、`doctorAuthorized=true` | 服务间 scope；幂等；由 `VisitCaseCreatedEvent` 或同步编排触发 | 医生端读取摘要的授权依据由该绑定产生 |
+| `GET /api/patient/pre-consultations/{sessionId}/doctor-summary` | 门诊医生 | `visitCaseId`、`doctorId` | `sessionId`、`patientSnapshot`、`chiefComplaint`、`summary`、`triageResult`、`messageDigest`、`aiRecordId`、`degraded` | 仅当前接诊医生、授权科室医生和管理员可读；访问落审计 | AI 降级时返回患者原始描述和降级原因，医生仍可接诊 |
+
+`PreConsultationSessionStatus` 枚举必须在接口文档中固定为 `CREATED`、`COLLECTING`、`TRIAGE_RUNNING`、`TRIAGE_COMPLETED`、`DEGRADED_COMPLETED`、`BOUND_REGISTRATION`、`BOUND_VISIT`、`CLOSED`。`TriageUrgencyLevel` 至少包括 `LOW`、`MEDIUM`、`HIGH`、`EMERGENCY_HINT`，其中 `EMERGENCY_HINT` 只能提示线下急诊或人工处理，不能自动完成医疗决策。
+
+### 基础资料、账号与权限 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `POST /api/auth/login` | 全部 | `username`、`password`、`loginType` | `accessToken`、`refreshToken`、`activeRole`、`roles`、`permissionsVersion`、`profileRefs` | 不要求幂等；记录登录审计 | `BAD_CREDENTIALS`、`ACCOUNT_DISABLED` |
+| `POST /api/auth/roles/{roleId}/permissions` | 管理员 | `permissionCodes`、`version` | `roleId`、`permissionsVersion`、`changedPermissions` | 需要幂等；发布 `PermissionChangedEvent` | `ROLE_DISABLED`、`VERSION_CONFLICT` |
+| `POST /api/catalog/staff` | 管理员 | `name`、`departmentId`、`staffType`、`title`、`canRegister`、`capabilities`、`accountBindingMode` | `staffId`、`status`、`accountBindingStatus`、`nextAction` | 需要幂等；可触发账号绑定编排 | `DEPARTMENT_DISABLED`、`ACCOUNT_BIND_FAILED` |
+| `PATCH /api/catalog/staff/{staffId}/status` | 管理员 | `targetStatus`、`reason`、`version` | `staffId`、`status`、`affectedSchedules`、`accountActionStatus` | 需要幂等；`catalog-service` 发布 `LocalStaffStatusChangedEvent` 刷新本服务排班约束，并调用 `auth-service` 禁用账号或变更角色；权限缓存失效由 `auth-service` 发布 `PermissionChangedEvent` | `ACTIVE_REGISTRATION_EXISTS`、`VERSION_CONFLICT` |
+| `POST /api/catalog/departments` | 管理员 | `name`、`code`、`type`、`location`、`registerable` | `departmentId`、`status`、`version` | 需要幂等 | `DUPLICATE_CODE` |
+| `POST /api/catalog/items/{itemType}` | 管理员 | `code`、`name`、`spec`、`price`、`departmentScope`、`enabled` | `itemId`、`itemType`、`status`、`version` | 需要幂等；目录版本递增 | `DUPLICATE_CODE`、`INVALID_PRICE` |
+| `POST /api/catalog/prescription-templates` | 医生、管理员 | `scope`、`name`、`departmentId`、`items`、`visibility` | `templateId`、`status`、`version` | 需要幂等 | `DRUG_DISABLED`、`SCOPE_FORBIDDEN` |
+| `POST /api/catalog/prescription-templates/{id}/publish` | 医生、管理员 | `version`、`publishNote` | `templateId`、`status`、`publishedVersion`、`visibleScope` | 需要幂等；发布目录版本事件 | `TEMPLATE_INVALID`、`VERSION_CONFLICT` |
+| `GET /api/catalog/prescription-templates/{id}/apply-preview` | 门诊医生 | `doctorId`、`patientId`、`visitCaseId` | `templateVersion`、`drugSnapshots`、`warnings`、`defaultItems` | 不要求幂等 | `TEMPLATE_DISABLED`、`VISIBILITY_FORBIDDEN` |
+
+#### `catalog-service` 关键资源最小 DTO
+
+| 资源 | 创建/编辑请求最小字段 | 列表项最小字段 | 详情字段 | 启停字段 | 版本/快照字段 | 服务间快照查询字段 |
+|---|---|---|---|---|---|---|
+| 科室 `Department` | `code`、`name`、`type`、`location`、`registerable`、`parentId` 可选、`sortOrder` | `departmentId`、`code`、`name`、`type`、`registerable`、`status`、`version` | 基础信息、位置、可挂号标志、关联员工数、排班启用状态 | `targetStatus`、`reason`、`version` | `snapshotVersion`、`effectiveFrom`、`effectiveTo`、`changedBy` | `departmentIds`、`requiredVersion`、`includeDisabled` |
+| 员工/医生 `StaffProfile` | `name`、`gender`、`departmentId`、`staffType`、`title`、`canRegister`、`capabilities`、`accountBindingMode`、`phone` | `staffId`、`name`、`departmentName`、`staffType`、`title`、`canRegister`、`accountBindingStatus`、`status`、`version` | 业务档案、账号引用、岗位能力、可执行项目、未来排班摘要 | `targetStatus`、`reason`、`disableFutureSchedules`、`version` | `staffSnapshotVersion`、`departmentSnapshot`、`capabilityVersion` | `staffIds`、`capabilityCode`、`scheduleDate`、`includeAccountStatus` |
+| 医生排班 `DoctorSchedule` | `doctorId`、`departmentId`、`date`、`slot`、`totalQuota`、`registrationFee`、`source`、`stopReason` 可选 | `scheduleId`、`doctorSnapshot`、`departmentSnapshot`、`date`、`slot`、`totalQuota`、`remainingQuota`、`status`、`version` | 号源扣减摘要、挂号引用、AI 草案来源、停诊记录 | `targetStatus`、`reason`、`version`；停诊必须返回受影响挂号数 | `scheduleSnapshotVersion`、`feeSnapshot`、`quotaVersion` | `scheduleIds`、`doctorId`、`departmentId`、`dateRange`、`requireRemainingQuota` |
+| 药品 `DrugCatalogItem` | `code`、`name`、`spec`、`unit`、`price`、`manufacturer`、`departmentScope`、`contraindicationSummary`、`enabled` | `drugId`、`code`、`name`、`spec`、`unit`、`price`、`status`、`priceVersion` | 价格历史、禁忌摘要、可见科室、库存模拟参数 | `targetStatus`、`reason`、`version` | `catalogVersion`、`priceVersion`、`effectiveFrom`、`snapshotName/spec/unit/price` | `drugIds`、`priceVersion` 可选、`departmentId`、`includeDisabled` |
+| 检查项目 `ExaminationCatalogItem` | `code`、`name`、`bodyPart`、`executionDepartmentId`、`price`、`departmentScope`、`reportTemplateRef`、`enabled` | `itemId`、`code`、`name`、`bodyPart`、`price`、`executionDepartmentName`、`status`、`version` | 适用科室、执行科室、影像附件要求、费用项映射、报告模板 | `targetStatus`、`reason`、`version` | `catalogVersion`、`priceVersion`、`executionRuleVersion` | `itemIds`、`departmentId`、`bodyPart`、`includeDisabled` |
+| 检验项目 `LabTestCatalogItem` | `code`、`name`、`sampleType`、`price`、`referenceRangeSummary`、`executionDepartmentId`、`departmentScope`、`enabled` | `itemId`、`code`、`name`、`sampleType`、`price`、`status`、`referenceVersion` | 参考值版本、样本要求、执行科室、费用项映射 | `targetStatus`、`reason`、`version` | `catalogVersion`、`priceVersion`、`referenceVersion` | `itemIds`、`sampleType`、`departmentId`、`referenceVersion` 可选 |
+| 处置项目 `TreatmentCatalogItem` | `code`、`name`、`executionRequirement`、`executorCapability`、`price`、`materialRule`、`departmentScope`、`enabled` | `itemId`、`code`、`name`、`price`、`executorCapability`、`status`、`version` | 执行要求、材料规则、执行人员能力、费用项映射、可退规则 | `targetStatus`、`reason`、`version` | `catalogVersion`、`priceVersion`、`materialRuleVersion` | `itemIds`、`executorCapability`、`departmentId`、`includeRefundRule` |
+| 处方模板 `PrescriptionTemplate` | `scope=PUBLIC/DEPARTMENT/PERSONAL`、`ownerDoctorId` 可选、`departmentId` 可选、`name`、`items`、`visibility`、`diagnosisTags` | `templateId`、`name`、`scope`、`owner`、`departmentName`、`publishedVersion`、`status`、`updatedAt` | 模板明细、药品快照、可见范围、发布历史、停用原因、复制来源 | `targetStatus`、`reason`、`version` | `templateVersion`、`drugSnapshotVersion`、`publishedAt`、`publisherId` | `templateId`、`version`、`doctorId`、`departmentId`、`visitCaseId` |
+
+#### `catalog-service` 管理端与服务间查询矩阵
+
+| 资源 | 管理端维护接口类别 | 服务间查询接口类别 | 最小筛选/请求字段 | 响应/版本要求 | 启停与快照规则 |
+|---|---|---|---|---|---|
+| 科室 `Department` | 列表、详情、创建、编辑、启停 | 按 id 批量查询、可挂号科室查询、版本快照查询 | `keyword`、`type`、`registerable`、`status`、`ids`、`version` | 返回 `departmentId`、`code`、`name`、`type`、`status`、`version`、`registerable` | 停用后禁止新挂号和新排班；历史挂号保留科室快照 |
+| 员工/医生 `StaffProfile` | 列表、详情、创建、编辑、账号绑定、启停、能力维护 | 医生可挂号查询、员工能力校验、医生快照查询 | `departmentId`、`staffType`、`canRegister`、`capability`、`accountBindingStatus`、`status` | 返回员工业务档案、账号绑定状态、岗位能力、版本 | 停用触发权限缓存失效和排班处理；历史业务保留医生快照 |
+| 正式排班 `DoctorSchedule` | 列表、详情、创建、编辑、停诊、号源调整、AI 草案应用 | 号源查询、排班快照、可挂号时段查询 | `departmentId`、`doctorId`、`dateRange`、`slot`、`status` | 返回 `scheduleId`、医生/科室快照、日期时段、总号源、剩余号源、版本 | 号源扣减由 `registration-service` 按排班快照和幂等号校验；停诊需阻止新增挂号 |
+| 药品 `DrugCatalogItem` | 列表、详情、创建、编辑、启停、价格版本 | 批量药品快照、可开药品查询 | `keyword`、`departmentScope`、`status`、`ids`、`version` | 返回药品名称、规格、单位、价格、禁忌摘要、版本 | 停用后不能新开处方；处方保存药品和价格快照 |
+| 检查项目 `ExaminationCatalogItem` | 列表、详情、创建、编辑、启停、价格版本 | 医嘱项目校验、项目快照查询 | `keyword`、`departmentScope`、`bodyPart`、`status`、`ids` | 返回项目、适用科室、价格、执行科室、版本 | 停用后不能新建医嘱；已缴费任务继续按快照执行或人工取消 |
+| 检验项目 `LabTestCatalogItem` | 列表、详情、创建、编辑、启停、参考值版本 | 医嘱项目校验、项目快照查询 | `keyword`、`sampleType`、`departmentScope`、`status`、`ids` | 返回项目、样本类型、参考值摘要、价格、版本 | 参考值变更生成新版本；历史检验结果保留当时参考值快照 |
+| 处置项目 `TreatmentCatalogItem` | 列表、详情、创建、编辑、启停、价格版本 | 处置医嘱校验、执行能力查询 | `keyword`、`departmentScope`、`executorCapability`、`status`、`ids` | 返回项目、执行要求、价格、材料规则、版本 | 停用后不能新建处置订单；已支付任务按快照或人工处理 |
+| 处方模板 `PrescriptionTemplate` | 列表、详情、创建、编辑、发布、停用、复制为个人模板 | 模板可见性校验、套用预览、模板版本快照 | `scope`、`departmentId`、`doctorId`、`status`、`publishedVersion` | 返回模板版本、药品快照、可见范围、发布状态、风险提示 | 只有已发布版本可被套用；停用不影响已套用处方 |
+
+管理端列表接口统一使用 `GET /api/catalog/{resource}`，详情使用 `GET /api/catalog/{resource}/{id}`，创建使用 `POST`，编辑使用 `PATCH`，启停使用 `PATCH /status`，版本或快照查询使用 `GET /api/catalog/{resource}/{id}/versions/{version}` 或批量 `POST /api/catalog/snapshots/query`。服务间查询接口位于 `/internal/catalog/...` 或经网关受控的 `/api/catalog/internal/...`，必须校验 service token scope，例如 `catalog.department.read`、`catalog.item.snapshot`、`catalog.schedule.read`。
+
+### 核心查询 API 矩阵
+
+核心资源的列表与详情查询是前端工作台和病案归档的必备契约，不允许只依赖 `VisitOverview` 自行拼装。所有详情 DTO 必须包含 `id`、`status/currentStatus`、`version`、`readonly`、`availableActions`、关键业务引用和来源服务快照；归档、日结锁定或病历确认后的资源默认只读，后续变更通过更正、补充或反向调整表达。
+
+| 资源 | 最小查询接口 | 主要调用角色 | 最小筛选字段 | 响应 DTO 定位 | 权限范围 | 只读规则 |
+|---|---|---|---|---|---|---|
+| 处方列表/详情 | `GET /api/prescriptions`、`GET /api/prescriptions/{id}` | 医生、患者、药房、收费员、管理员 | `visitCaseId`、`patientId`、`status`、`paymentStatus`、`dispenseReturnStatus`、`riskLevel` | `PrescriptionListItemDTO`、`PrescriptionDetailDTO`，含 AI 审核、支付、发药和退药摘要 | 患者本人；医生接诊授权；药房已支付相关；管理员全量 | 归档后只读；退药更新子状态和补充资料 |
+| 处方 AI 审核记录 | `GET /api/prescriptions/{id}/ai-review-records` | 医生、药房、管理员 | `riskLevel`、`reviewStatus` | `PrescriptionAiReviewRecordDTO`，含 aiRecordId、promptVersion、风险与医生决策 | 药房只读风险摘要；原始模型文本脱敏 | 医生确认后审核记录不可覆盖，只能新建记录 |
+| 发药/退药 | `GET /api/pharmacy/dispenses`、`GET /api/pharmacy/dispenses/{id}`、`GET /api/pharmacy/returns/{id}` | 药房、患者、医生、收费员、管理员 | `status`、`prescriptionId`、`visitCaseId`、`dispenseReturnStatus` | `DispenseListItemDTO`、`DispenseDetailDTO`、`PharmacyReturnDetailDTO` | 患者本人；医生接诊授权；收费员按退款关联；管理员全量 | 已发药不回滚；退药以子状态和退药记录补充 |
+| 正式病历 | `GET /api/medical-records`、`GET /api/medical-records/{id}` | 医生、患者、管理员 | `visitCaseId`、`patientId`、`doctorId`、`status` | `MedicalRecordListItemDTO`、`MedicalRecordDetailDTO`，含结构化正文、AI 草稿引用和补充记录 | 患者只读本人已确认病历；医生按接诊授权 | 确认或归档后只读，修改必须追加补充 |
+| 病案 | `GET /api/case-archives/{id}`、`GET /api/case-archives/{id}/materials` | 医生、患者、管理员、服务间 | `materialType`、`blockingLevel`、`sourceService` | `CaseArchiveDetailDTO`、`CaseArchiveMaterialDTO`，含资料快照、缺项、跳转引用 | 患者只看本人病案摘要；服务间按 scope | 归档快照不可覆盖，只能追加补充 |
+| 医技任务/结果/影像 | `GET /api/medical-tech/tasks/{taskId}`、`GET /api/medical-tech/results/{resultId}`、`GET /api/medical-tech/images/{imageId}`、`GET /api/medical-tech/images/{imageId}/content` | 医技、医生、患者、管理员 | `orderType`、`status`、`visitCaseId`、`includeAttachments` | `MedicalTechTaskDetailDTO`、`MedicalTechResultDetailDTO`、`ImageAttachmentDTO` | 患者只看本人已发布结果；医生按接诊授权 | 已完成结果只更正不覆盖；归档后附件走快照只读 |
+| 处置任务/执行/人工处理 | `GET /api/treatment/tasks/{taskId}`、`GET /api/treatment/execution-records/{recordId}`、`GET /api/treatment/manual-reviews/{id}` | 处置、医生、收费员、管理员、服务间 | `visitCaseId`、`status`、`includeManualReview` | `TreatmentTaskDetailDTO`、`TreatmentExecutionRecordDTO`、`TreatmentManualReviewDTO` | 医生接诊授权；收费员按退款/人工处理授权 | 执行记录只能更正；人工闭合按版本覆盖当前结论 |
+| 医嘱订单 | `GET /api/outpatient/orders`、`GET /api/outpatient/orders/{id}` | 医生、患者、收费员、管理员、服务间 | `orderType`、`status`、`paymentStatus`、`taskStatus`、`dateRange` | `OutpatientOrderListItemDTO`、`OutpatientOrderDetailDTO`，含支付、任务、结果、退款和可执行动作 | 患者本人；医生接诊授权；收费员按费用关联 | 结果完成或退款闭合后只读 |
+| 门诊就诊/概览 | `GET /api/outpatient/visits/{visitCaseId}`、`GET /api/outpatient/visits/{visitCaseId}/overview` | 医生、患者、管理员、服务间 | `includeInitialRecord`、`includeDiagnoses`、`includeArchiveState` | `VisitCaseDetailDTO`、`VisitOverviewDTO`，含 visit 阶段、患者/医生/科室快照、挂号引用、初诊引用、当前有效诊断、授权范围、归档只读状态、可执行动作和版本 | 患者本人；医生接诊或科室授权；服务间按 `outpatient.visit.read` scope | 归档后 visit 与概览只读，状态变化通过补充资料或来源服务更正 |
+| 门诊诊断 | `GET /api/outpatient/visits/{visitCaseId}/diagnoses`、`GET /api/outpatient/diagnoses/{diagnosisId}` | 医生、患者、管理员、服务间 | `status`、`effectiveOnly`、`includeVersions` | `DiagnosisListItemDTO`、`DiagnosisDetailDTO`，含诊断文本、编码、依据、当前有效版本、AI 来源引用、更正关系、确认医生和版本 | 患者本人已确认诊断；医生接诊授权；病案服务按 scope | 诊断确认后不覆盖旧版本，更正生成新有效版本 |
+| AI 调用记录 | `GET /api/ai/records`、`GET /api/ai/records/{aiRecordId}` | 患者、医生、医技、管理员、服务间 | `scene`、`businessObjectType`、`businessObjectId`、`riskLevel`、`degraded`、`dateRange`、分页 | `AiInteractionRecordDTO`，含 scene、业务对象、promptVersion、modelConfigSnapshot、ragRefs、parseStatus、riskLevel、degraded、streamSessionId、finalRef、人工确认状态、脱敏 rawTextRef、durationMs 和 errorSummary | 患者只能读本人可见摘要；医生/医技按业务授权；管理员读审计；服务间按 `ai.record.read` scope | AI 记录不可修改，只能补充人工确认状态或绑定业务采纳记录 |
+
+### 挂号、门诊、医嘱与处置 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `POST /api/registrations` | 患者、收费员 | `patientId`、`scheduleId`、`departmentId`、`doctorId`、`timeSlot`、`preConsultationSessionId`、`payMode` | `registrationId`、`status=WAIT_PAY` 或 `WAIT_PAY_BILL_PENDING`、`chargeBillId` 可选、`amount`、`chargeBillPending`、`queuePreview`、`createdAt` | 需要幂等；默认同步创建挂号收费单，成功才返回 `chargeBillId`；发布 `RegistrationCreatedEvent` 仅用于读模型和通知，不触发收费建单 | `SCHEDULE_FULL`、`SCHEDULE_DISABLED`、`DUPLICATE_ACTIVE_REGISTRATION`、`CHARGE_BILL_CREATE_FAILED` |
+| `GET /api/outpatient/visits/by-registration/{registrationId}` | 门诊医生、服务间 | `registrationId`、`includePreConsultation` | `visitCaseId`、`registrationId`、`patientSnapshot`、`doctorId`、`departmentId`、`status`、`eventStatus` | 不要求幂等；若事件未处理返回 `EVENT_PENDING` | `VISIT_NOT_CREATED`、`EVENT_PENDING` |
+| `POST /api/outpatient/visits/recover-by-registration/{registrationId}` | `registration-service` 服务间、管理员 | `registrationId`、`paymentRecordId`、`reason`、`sourceEventId` | `visitCaseId`、`created`、`status`、`preConsultationBindStatus` | 需要幂等；补偿创建 `VisitCase` 并发布 `VisitCaseCreatedEvent` | `REGISTRATION_NOT_PAID`、`VISIT_ALREADY_EXISTS` |
+| `POST /api/registrations/{registrationId}/cancel-requests` | 患者、收费员 | `reason`、`requesterRole`、`version` | `registrationId`、`status`、`cancelPath=UNPAID_LOCAL_CANCEL/UNPAID_BILL_CANCELLED/PAID_REFUND_REQUIRED/MANUAL_REVIEW_REQUIRED`、`refundRecordId` 可选、`refundStatus` 可选、`chargeBillCancelStatus`、`manualReviewId` 可选、`queueTicketStatus`、`availableActions` | 需要幂等；未支付且存在收费单时先同步调用 `billing-service` 取消未支付收费单，成功后才发布 `RegistrationCancelledEvent`；`billing-service` 不消费挂号取消事件执行取消写入；已支付发起退款，退款成功后由 `RefundSucceededEvent(REGISTRATION)` 推进 `Registration/QueueTicket=CANCELLED` 并发布取消和队列事件；已接诊或有后续医嘱创建人工处理记录 | `REGISTRATION_IN_VISIT`、`REGISTRATION_ALREADY_VISITING`、`REGISTRATION_HAS_MEDICAL_ORDER`、`CHARGE_BILL_CANCEL_FAILED_RETRYABLE`、`REFUND_REJECTED`、`REFUND_FAILED_RETRYABLE`、`NOT_REFUNDABLE`、`VERSION_CONFLICT` |
+| `GET /api/registrations/{registrationId}` | 患者、门诊医生、收费员 | `includeQueue`、`includeRefund`、`includeCancelAudit` | `registrationId`、`status`、`paymentStatus`、`cancelStatus`、`manualReviewStatus`、`queueTicket`、`refundRef`、`refundStatus`、`chargeBillCancelStatus`、`visitCaseId` 可选、`availableActions` | 不要求幂等；按患者本人或岗位授权过滤；用于展示退款驳回、退款失败重试、已接诊人工处理和最终取消闭环 | `REGISTRATION_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/registrations/{registrationId}/cancel-manual-reviews/{reviewId}/resolve` | 管理员、收费员负责人 | `conclusion`、`operatorId`、`reason`、`financialRef` 可选、`cancelRegistration`、`restoreQueueStatus` 可选、`allowArchive`、`version` | `registrationId`、`manualReviewId`、`status=CANCELLED/PAID/QUEUED/VISITING/COMPLETED`、`queueTicketStatus` 可选、`cancelled`、`allowArchive`、`financialRef`、`resolvedAt`、`availableActions` | 前置 `MANUAL_REVIEW_REQUIRED`；需要幂等；结论为取消时发布 `RegistrationCancelledEvent(cancelPath=MANUAL_REVIEW_APPROVED)` 和必要的 `QueueChangedEvent`，恢复候诊或就诊时只发布队列变化和审计；病案归档按 `allowArchive` 和目标状态解除或保留 blocking | `MANUAL_REVIEW_NOT_FOUND`、`MANUAL_REVIEW_ALREADY_RESOLVED`、`FINANCIAL_REF_REQUIRED`、`INVALID_RESTORE_STATE`、`VERSION_CONFLICT` |
+| `POST /api/registrations/queue/{ticketId}/call` | 门诊医生、outpatient BFF 服务间 | `doctorId`、`departmentId`、`callRound`、`version` | `queueTicketId`、`status=CALLED`、`calledAt`、`registrationId`、`visitCaseId` 可选、`nextAction` | 需要幂等；由 `registration-service` 写 `QueueTicket` 并发布 `QueueChangedEvent` | `QUEUE_NOT_FOUND`、`NOT_CURRENT_DOCTOR`、`QUEUE_STATE_CONFLICT` |
+| `POST /api/registrations/queue/{ticketId}/pass` | 门诊医生、outpatient BFF 服务间 | `doctorId`、`reason`、`version` | `queueTicketId`、`status=PASSED`、`passedAt`、`nextTicketHint` | 需要幂等；发布 `QueueChangedEvent` | `QUEUE_NOT_CALLED`、`QUEUE_STATE_CONFLICT` |
+| `POST /api/registrations/queue/{ticketId}/recall` | 门诊医生、outpatient BFF 服务间 | `doctorId`、`reason`、`callRound`、`version` | `queueTicketId`、`status=RECALLED`、`recalledAt`、`callRound` | 需要幂等；发布 `QueueChangedEvent` | `QUEUE_NOT_PASSED`、`RECALL_LIMIT_EXCEEDED` |
+| `POST /api/registrations/queue/{ticketId}/start-visit` | 门诊医生、outpatient BFF 服务间 | `registrationId`、`doctorId`、`visitCaseId` 可选、`version` | `queueTicketId`、`status=IN_VISIT`、`visitCaseId`、`patientSnapshotRef`、`preConsultationSummaryRef` | 需要幂等；由 `registration-service` 写队列，必要时调用 outpatient 补偿查询；发布 `QueueChangedEvent` | `VISIT_NOT_READY`、`QUEUE_NOT_CALLED`、`EVENT_PENDING` |
+| `POST /api/registrations/queue/{ticketId}/finish` | 门诊医生、outpatient BFF 服务间 | `doctorId`、`visitCaseId`、`finishReason`、`version` | `queueTicketId`、`status=FINISHED`、`finishedAt`、`registrationStatus` | 需要幂等；发布 `QueueChangedEvent` | `QUEUE_NOT_IN_VISIT`、`VISIT_NOT_COMPLETABLE` |
+| `POST /api/outpatient/doctor/queue/{ticketId}/{action}` | 门诊医生 | `action=call/pass/recall/start-visit/finish`、对应字段 | 透传 `registration-service` 响应，并附加 outpatient 工作台刷新提示 | BFF 入口；不写 `QueueTicket`；必须传递原 `Idempotency-Key` 和 service token | 透传 registration 错误；下游不可用返回 `DOWNSTREAM_UNAVAILABLE` |
+| `GET /api/outpatient/visits/{visitCaseId}` | 门诊医生、患者、管理员、服务间 | `includeInitialRecord`、`includeCurrentDiagnosis`、`includeArchiveState`、`includeAuthorization` | `visitCaseId`、`stage`、`registrationRef`、`patientSnapshot`、`doctorSnapshot`、`departmentSnapshot`、`initialRecordRef`、`currentDiagnosisRef`、`authorizationScope`、`archiveReadonly`、`availableActions`、`version` | 不要求幂等；病案归档实时校验初诊和诊断时使用；患者只看本人已接诊或已归档就诊 | `VISIT_NOT_FOUND`、`FORBIDDEN`、`VISIT_NOT_READY` |
+| `GET /api/outpatient/visits/{visitCaseId}/overview` | 门诊医生、患者、管理员 | `includeOrders`、`includePrescription`、`includeBilling`、`includeResults`、`includeArchiveWarnings` | `visitCaseId`、`stage`、`queueSummary`、`initialRecordSummary`、`diagnosisSummary`、`orderSummary`、`prescriptionSummary`、`billingSummary`、`medicalRecordSummary`、`archiveState`、`availableActions`、`version` | 不要求幂等；前端工作台和患者就诊详情刷新入口；只读模型，不作为事实源 | `VISIT_NOT_FOUND`、`FORBIDDEN` |
+| `GET /api/outpatient/visits/{visitCaseId}/diagnoses` | 门诊医生、患者、管理员、服务间 | `status`、`effectiveOnly`、`includeVersions` | `items` 含 `diagnosisId`、`visitCaseId`、`diagnosisText`、`diagnosisCode`、`basis`、`status`、`effective`、`aiRecordId` 可选、`confirmedBy`、`confirmedAt`、`version` | 不要求幂等；病案归档要求至少存在当前有效诊断 | `VISIT_NOT_FOUND`、`DIAGNOSIS_NOT_FOUND`、`FORBIDDEN` |
+| `GET /api/outpatient/diagnoses/{diagnosisId}` | 门诊医生、患者、管理员、服务间 | `includeHistory`、`includeAiRefs` | `diagnosisId`、`visitCaseId`、`diagnosisText`、`diagnosisCode`、`basis`、`status`、`effective`、`version`、`previousVersionRef`、`aiRecordId`、`readonly`、`availableActions` | 不要求幂等；服务间用于病案诊断资料快照；更正只能生成新版本 | `DIAGNOSIS_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/outpatient/initial-records` | 门诊医生 | `visitCaseId`、`chiefComplaint`、`presentIllness`、`physicalExam`、`doctorNote` | `initialRecordId`、`visitCaseId`、`status`、`version` | 需要幂等；更新 `VisitOverview` | `VISIT_NOT_IN_PROGRESS` |
+| `POST /api/outpatient/visits/{visitCaseId}/ai-diagnosis` | 门诊医生 | `visitCaseId`、`initialRecordId`、`preConsultationSessionId`、`historyScope`、`ragEnabled`、`streamMode`、`clientRequestId` | 非流式返回 `aiRecordId`、`suggestionId`、`riskLevel`、`diagnosisCandidates`、`basisRefs`、`ragRefs`、`degraded`；流式返回 `sessionId`、`aiRecordId`、`sseUrl`、`streamAccessToken` | 需要幂等；只生成诊断建议草稿；高风险发布通知 | `INITIAL_RECORD_REQUIRED`、`AI_DEGRADED`、`VISIT_NOT_IN_PROGRESS` |
+| `POST /api/outpatient/visits/{visitCaseId}/ai-order-suggestions` | 门诊医生 | `visitCaseId`、`initialRecordId`、`diagnosisDraftRef`、`catalogScope`、`orderTypes`、`ragEnabled`、`streamMode`、`clientRequestId` | 非流式返回 `aiRecordId`、`suggestionId`、`suggestedOrders`、`riskWarnings`、`catalogRefs`、`ragRefs`、`degraded`；流式返回 `sessionId`、`aiRecordId`、`sseUrl`、`streamAccessToken` | 需要幂等；只生成检查/检验/处置建议草稿；正式医嘱仍由创建和确认接口写入 | `CATALOG_UNAVAILABLE`、`AI_DEGRADED`、`VISIT_NOT_IN_PROGRESS` |
+| `POST /api/outpatient/diagnoses/confirm` | 门诊医生 | `visitCaseId`、`diagnosisText`、`diagnosisCode`、`aiRecordId`、`basis`、`version` | `diagnosisId`、`visitCaseId`、`status`、`confirmedAt` | 需要幂等；只发布 `LocalDiagnosisUpdatedEvent` 刷新本服务 `VisitOverview`，不产生跨服务事件；病案服务按详情 API 实时读取诊断 | `INITIAL_RECORD_REQUIRED`、`VERSION_CONFLICT` |
+| `POST /api/outpatient/orders` | 门诊医生 | `visitCaseId`、`orderType`、`items`、`clinicalPurpose`、`aiSuggestionRef` | `orderId`、`orderType`、`status`、`amountPreview`、`itemSnapshots` | 需要幂等；保存订单草稿 | `ITEM_DISABLED`、`VISIT_CLOSED` |
+| `POST /api/outpatient/orders/{id}/confirm` | 门诊医生 | `orderId`、`orderType`、`doctorId`、`confirmNote`、`aiSuggestionRef` | `orderId`、`orderType`、`status`、`chargeBillPending`、`itemSnapshots`、`amount` | 需要幂等；发布 `MedicalOrderConfirmedEvent` | `ORDER_DRAFT_REQUIRED`、`ITEM_DISABLED`、`VISIT_CLOSED` |
+| `GET /api/outpatient/orders` | 门诊医生、患者、收费员、管理员 | `visitCaseId`、`patientId`、`orderType`、`status`、`paymentStatus`、`taskStatus`、`dateRange`、分页 | `items` 含 `orderId`、`orderType`、`visitCaseId`、`patientSnapshot`、`itemSnapshots`、`status`、`chargeBillRef`、`paymentRef`、`taskRef`、`resultRef`、`refundRef`、`availableActions`、`version` | 不要求幂等；患者只看本人；医生按接诊授权；归档后只读 | `FORBIDDEN` |
+| `GET /api/outpatient/orders/{id}` | 门诊医生、患者、收费员、管理员、服务间 | `orderType`、`includeBilling`、`includeTask`、`includeResult`、`includeRefund` | `orderId`、`orderType`、`visitCaseId`、`clinicalPurpose`、`itemSnapshots`、`aiSuggestionRef`、`chargeBillRef`、`paymentRef`、`taskRef`、`resultRef`、`refundRef`、`currentStatus`、`availableActions`、`version`、`readonly` | 不要求幂等；服务间用于状态校验；归档或锁定后只读 | `ORDER_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/outpatient/orders/{id}/cancel` | 门诊医生、收费员、管理员 | `orderType`、`reason`、`requesterRole`、`version` | `orderId`、`orderType`、`status`、`refundRequired`、`refundRecordId` 可选、`availableActions` | 需要幂等；未支付草稿/确认单可取消；已支付调用退款入口或返回人工处理 | `ORDER_ALREADY_EXECUTED`、`REFUND_REQUIRED`、`VERSION_CONFLICT` |
+| `POST /api/outpatient/orders/{id}/refund-requests` | 门诊医生、患者、收费员 | `orderType`、`chargeBillId`、`reason`、`requesterRole`、`version` | `refundRecordId`、`orderId`、`orderType`、`refundStatus`、`orderStatus`、`manualReviewRequired` | 需要幂等；校验执行侧状态后调用 `billing-service`；退款成功再由执行侧取消或转人工 | `TASK_ALREADY_STARTED`、`NOT_REFUNDABLE`、`ORDER_NOT_PAID` |
+| `GET /api/treatment/tasks` | 处置人员、医生 | `status`、`departmentId`、`visitCaseId`、`dateRange` | `items` 含 `taskId`、`treatmentOrderId`、`patientSnapshot`、`itemSnapshot`、`status`、`paidAt` | 不要求幂等 | `FORBIDDEN` |
+| `GET /api/treatment/tasks/{taskId}` | 处置人员、门诊医生、收费员、管理员、服务间 | `includeOrder`、`includeExecutionRecord`、`includeManualReview`、`includeRefund` | `taskId`、`treatmentOrderId`、`visitCaseId`、`patientSnapshot`、`itemSnapshot`、`status`、`paymentRef`、`executionRecordRef`、`manualReviewRef`、`refundRef`、`availableActions`、`version`、`readonly` | 不要求幂等；医生按就诊授权；归档后只读 | `TASK_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/treatment/tasks/{taskId}/accept` | 处置人员 | `operatorId`、`version` | `taskId`、`status`、`acceptedAt` | 需要幂等 | `TASK_NOT_PENDING`、`VERSION_CONFLICT` |
+| `POST /api/treatment/tasks/{taskId}/complete` | 处置人员 | `operatorId`、`executionSummary`、`materialsUsed`、`abnormalNote`、`version` | `recordId`、`taskId`、`status`、`completedAt` | 需要幂等；发布 `TreatmentCompletedEvent` | `TASK_NOT_IN_PROGRESS` |
+
+### 医技与处置状态动作补充 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 前置状态/幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `POST /api/medical-tech/tasks/{taskId}/start` | 检查医生、检验医生 | `operatorId`、`version`、`startNote` | `taskId`、`status=IN_PROGRESS`、`startedAt` | 前置 `ACCEPTED`；需要幂等；更新任务版本，不发布跨服务完成事件 | `TASK_NOT_ACCEPTED`、`VERSION_CONFLICT` |
+| `POST /api/medical-tech/tasks/{taskId}/result-drafts` | 检查医生、检验医生 | `resultText`、`structuredItems`、`attachmentIds`、`aiReportRef`、`version` | `draftId`、`taskId`、`status=RESULT_DRAFT`、`savedAt` | 前置 `IN_PROGRESS` 或 `RESULT_DRAFT`；需要幂等；不发布完成事件 | `TASK_NOT_IN_PROGRESS`、`VERSION_CONFLICT` |
+| `POST /api/medical-tech/tasks/{taskId}/cancel` | 医技负责人、收费员服务间 | `refundRecordId`、`cancelReason`、`operatorId`、`version` | `taskId`、`status=CANCELLED`、`cancelledAt` | 前置 `PENDING` 或 `ACCEPTED`；由 `RefundSucceededEvent` 或授权人工触发；发布 `MedicalTechTaskCancelledEvent` | `TASK_ALREADY_STARTED`、`REFUND_NOT_SUCCEEDED` |
+| `POST /api/treatment/tasks/{taskId}/start` | 处置人员 | `operatorId`、`version`、`startNote` | `taskId`、`status=IN_PROGRESS`、`startedAt` | 前置 `ACCEPTED`；需要幂等 | `TASK_NOT_ACCEPTED`、`VERSION_CONFLICT` |
+| `POST /api/treatment/tasks/{taskId}/cancel` | 处置人员、收费员服务间 | `refundRecordId`、`cancelReason`、`operatorId`、`version` | `taskId`、`status=CANCELLED`、`cancelledAt` | 前置 `PENDING` 或 `ACCEPTED`；退款成功后取消；发布 `TreatmentCancelledEvent` | `TASK_ALREADY_STARTED`、`REFUND_NOT_SUCCEEDED` |
+| `POST /api/treatment/tasks/{taskId}/manual-review/resolve` | 收费员、管理员、处置负责人 | `conclusion`、`financialAdjustmentRef`、`allowArchive`、`operatorId`、`reason`、`version` | `manualReviewId`、`taskId`、`status`、`allowArchive`、`resolvedAt` | 前置 `MANUAL_REVIEW_REQUIRED`；需要幂等；必须发布 `TreatmentManualReviewResolvedEvent`，服务内读模型另发 `LocalTreatmentManualReviewReadModelUpdatedEvent` | `TASK_NOT_MANUAL_REVIEW`、`FINANCIAL_ADJUSTMENT_REQUIRED`、`ARCHIVE_NOT_ALLOWED` |
+| `POST /api/treatment/execution-records/{recordId}/corrections` | 处置人员、处置负责人 | `correctedSummary`、`materialsUsed`、`correctionReason`、`operatorId`、`version` | `correctionId`、`newRecordId`、`voidedRecordId`、`status`、`correctedAt` | 前置原记录为 `CONFIRMED` 或当前有效版本；需要幂等；发布 `TreatmentExecutionRecordCorrectedEvent` | `RECORD_NOT_EFFECTIVE`、`CORRECTION_REASON_REQUIRED`、`VERSION_CONFLICT` |
+| `GET /api/treatment/execution-records/{recordId}` | 处置人员、门诊医生、管理员、服务间 | `includeCorrections`、`includeTask` | `recordId`、`taskId`、`treatmentOrderId`、`visitCaseId`、`executionSummary`、`materialsUsed`、`abnormalNote`、`status`、`correctionRefs`、`version`、`readonly` | 不要求幂等；归档后只读，错误更正必须新建版本 | `RECORD_NOT_FOUND`、`FORBIDDEN` |
+| `GET /api/treatment/manual-reviews/{id}` | 收费员、管理员、处置负责人、门诊医生、服务间 | `includeFinancialAdjustment`、`includeAudit` | `manualReviewId`、`taskId`、`treatmentOrderId`、`visitCaseId`、`conclusion`、`financialAdjustmentRef`、`allowArchive`、`reason`、`version`、`resolvedAt`、`readonly` | 不要求幂等；服务间用于病案归档 blocking 判定 | `MANUAL_REVIEW_NOT_FOUND`、`FORBIDDEN` |
+
+医技任务最小状态流固定为 `PENDING -> ACCEPTED -> IN_PROGRESS -> RESULT_DRAFT -> COMPLETED`，教学实现允许从 `IN_PROGRESS` 直接提交完成，但不能从 `ACCEPTED` 直接完成；取消只允许在未开始前发生。处置任务最小状态流固定为 `PENDING -> ACCEPTED -> IN_PROGRESS -> COMPLETED`，退款取消只允许未开始任务直接取消，执行中或已完成退款必须进入人工处理闭合。
+
+### 医技、影像分析与结果 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `GET /api/medical-tech/tasks` | 检查医生、检验医生 | `orderType`、`status`、`departmentId`、`dateRange` | `items` 含 `taskId`、`orderId`、`patientSnapshot`、`itemSnapshots`、`status`、`paidAt` | 不要求幂等 | `FORBIDDEN` |
+| `GET /api/medical-tech/tasks/{taskId}` | 检查医生、检验医生、门诊医生、管理员 | `includeOrder`、`includeImages`、`includeAiReports`、`includeResult` | `taskId`、`orderId`、`orderType`、`visitCaseId`、`patientSnapshot`、`itemSnapshots`、`status`、`paymentRef`、`imageRefs`、`aiReportRefs`、`resultRef`、`version`、`readonly` | 不要求幂等；门诊医生只能读本次接诊相关任务；归档后只读 | `TASK_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/medical-tech/tasks/{taskId}/accept` | 检查医生、检验医生 | `operatorId`、`version` | `taskId`、`status`、`acceptedAt` | 需要幂等 | `TASK_NOT_PENDING` |
+| `POST /api/medical-tech/tasks/{taskId}/attachments` | 检查医生、检验医生 | `attachmentType`、`fileName`、`contentType`、`storageMode`、`contentRef` 或 multipart、`bodyPart`、`sampleImageCode` 可选、`clientRequestId` | `imageId`、`taskId`、`storageRef`、`thumbnailRef`、`status=AVAILABLE`、`overlayCoordinateSystem`、`createdAt` | 需要幂等；绑定影像或示例图片到任务；不发布跨服务事件 | `TASK_NOT_ACCEPTED`、`UNSUPPORTED_CONTENT_TYPE`、`IMAGE_TOO_LARGE` |
+| `GET /api/medical-tech/tasks/{taskId}/images` | 检查医生、检验医生、门诊医生、管理员 | `includeAnalysis`、`includeThumbnails` | `items` 含 `imageId`、`taskId`、`fileName`、`bodyPart`、`thumbnailUrl`、`analysisRefs`、`archiveSnapshotRef`、`createdAt` | 不要求幂等；按任务授权读取 | `TASK_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/medical-tech/tasks/{taskId}/ai-preliminary-report` | 检查医生、检验医生 | `taskId`、`inputRef`、`scene`、`ragEnabled` | `aiRecordId`、`reportId`、`draftText`、`riskLevel`、`ragRefs`、`reviewStatus` | 需要幂等；可触发高风险通知 | `TASK_NOT_ACCEPTED`、`AI_CONFIG_INVALID` |
+| `GET /api/medical-tech/ai-preliminary-reports/{reportId}` | 检查医生、检验医生、门诊医生、管理员 | `includeAiRefs`、`includeReviewHistory` | `reportId`、`taskId`、`orderId`、`orderType`、`aiRecordId`、`draftText`、`riskLevel`、`ragRefs`、`reviewStatus`、`reviewedBy`、`reviewedAt`、`version`、`adoptedResultDraftId` | 不要求幂等；按任务授权读取；门诊医生只能读本次就诊相关报告摘要 | `REPORT_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/medical-tech/ai-preliminary-reports/{reportId}/review` | 检查医生、检验医生 | `reviewAction=ADOPT/MODIFY/REJECT`、`editedText`、`reason`、`version` | `reportId`、`reviewStatus`、`adoptedResultDraftId`、`reviewedBy`、`reviewedAt`、`version` | 需要幂等；`ADOPT/MODIFY` 生成或绑定结果草稿；`REJECT` 只保存复核原因 | `REPORT_NOT_READY`、`EDITED_TEXT_REQUIRED`、`VERSION_CONFLICT` |
+| `POST /api/medical-tech/tasks/{taskId}/result-drafts/from-ai-report` | 检查医生、检验医生 | `reportId`、`editedText` 可选、`version` | `draftId`、`taskId`、`reportId`、`status=RESULT_DRAFT`、`savedAt` | 需要幂等；要求报告已 `ADOPTED` 或 `MODIFIED_ADOPTED`；副作用为结果草稿读模型更新 | `AI_REPORT_NOT_ADOPTED`、`TASK_NOT_IN_PROGRESS` |
+| `GET /api/medical-tech/images/{imageId}` | 检查医生、检验医生、门诊医生、管理员 | `includeAnalysis`、`includeOverlay`、`includeArchiveRef` | `imageId`、`taskId`、`orderId`、`storageRef`、`thumbnailRef`、`contentUrl` 或 `downloadToken`、`metadata`、`overlayCoordinateSystem`、`analysisRecords`、`readonly` | 不要求幂等；只返回授权范围内的资源引用或预签名 URL | `IMAGE_NOT_FOUND`、`FORBIDDEN` |
+| `GET /api/medical-tech/images/{imageId}/content` | 检查医生、检验医生、门诊医生、管理员 | `variant=original/thumbnail/overlay`、`download` | 文件流或预签名 URL、`contentType`、`checksum`、`expiresAt` | 不要求幂等；访问落审计；归档后仍只读可访问快照 | `IMAGE_NOT_FOUND`、`CONTENT_EXPIRED` |
+| `POST /api/medical-tech/images/{imageId}/analysis` | 检查医生 | `imageId`、`analysisType`、`inputRef`、`streamMode`、`ragEnabled`、`clientRequestId` | 非流式返回 `analysisId`、`aiRecordId`、`findingText`、`riskLevel`、`overlayJson`、`overlaySchemaVersion`、`reviewStatus=READY_FOR_REVIEW`；流式返回 `analysisId`、`aiRecordId`、`sessionId`、`sseUrl`、`streamAccessToken`、`reviewStatus=GENERATING` | 需要幂等；流式 final 由 `medical-tech-service` 消费 `AiStreamCompletedEvent(scene=IMAGE_ANALYSIS)` 写回 `ImageAiAnalysisRecord`；重复 completion 幂等，缺记录重试/死信，overlay 解析失败进入可复核失败态；高风险由 `AiHighRiskDetectedEvent` 通知 | `IMAGE_NOT_FOUND`、`UNSUPPORTED_ANALYSIS_TYPE`、`AI_CONFIG_INVALID` |
+| `POST /api/medical-tech/images/{imageId}/analysis/{analysisId}/review` | 检查医生 | `reviewAction`、`editedFinding`、`overlayAdjustment`、`reason` | `analysisId`、`reviewStatus`、`adoptedToReport`、`reviewedAt` | 需要幂等；更新复核记录 | `ANALYSIS_NOT_READY` |
+| `POST /api/medical-tech/tasks/{taskId}/results` | 检查医生、检验医生 | `taskId`、`resultText`、`structuredItems`、`attachmentIds`、`aiReportRef`、`version` | `resultId`、`taskId`、`status`、`completedAt`、`riskLevel` | 需要幂等；发布 `MedicalTechTaskCompletedEvent` | `RESULT_ALREADY_COMPLETED` |
+| `GET /api/medical-tech/results/{resultId}` | 检查医生、检验医生、门诊医生、患者、管理员 | `includeAttachments`、`includeAiRefs`、`includeCorrections` | `resultId`、`taskId`、`orderId`、`orderType`、`visitCaseId`、`resultText`、`structuredItems`、`attachmentRefs`、`aiReportRef`、`correctionRefs`、`status`、`readonly` | 不要求幂等；患者只能读本人已发布结果；归档后只读 | `RESULT_NOT_FOUND`、`FORBIDDEN` |
+
+影像附件来源可以是上传文件、对象存储引用或课程示例图片。示例图片必须由 `catalog-service` 或 `medical-tech-service` 种子数据提供 `sampleImageCode`、部位、示例说明和授权范围；正式上传文件保存 `storageRef`、`thumbnailRef`、checksum 和 contentType。overlay 坐标系固定记录为原图像素坐标或归一化坐标，并在 `overlayCoordinateSystem` 中声明，前端叠加层必须以该字段还原。病案归档时只保存附件快照引用、缩略图引用、最终报告引用和已复核的 overlay 摘要，不把大文件直接复制进病案表。
+
+### 处方、收费、药房、病历 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `POST /api/prescriptions` | 门诊医生 | `visitCaseId`、`diagnosisId`、`items`、`templateApplicationRef` | `prescriptionId`、`status`、`amountPreview`、`version` | 需要幂等；保存草稿 | `DIAGNOSIS_REQUIRED`、`DRUG_DISABLED` |
+| `GET /api/prescriptions` | 门诊医生、患者、药房人员、收费员、管理员 | `visitCaseId`、`patientId`、`doctorId`、`status`、`paymentStatus`、`dispenseStatus`、`dispenseReturnStatus`、`riskLevel`、`dateRange`、分页 | `items` 含 `prescriptionId`、`visitCaseId`、`patientSnapshot`、`doctorSnapshot`、`status`、`paymentRef`、`dispenseRef`、`dispenseReturnStatus`、`riskLevel`、`availableActions` | 不要求幂等；患者只看本人；药房只看已支付待发药或已发药相关处方；归档后只读 | `FORBIDDEN` |
+| `GET /api/prescriptions/{id}` | 门诊医生、患者、药房人员、收费员、管理员、服务间 | `includeItems`、`includeAiReview`、`includeBilling`、`includeDispense`、`includeReturns` | `prescriptionId`、`visitCaseId`、`diagnosisRef`、`items`、`templateApplicationRef`、`aiReviewRecord`、`status`、`chargeBillRef`、`paymentRef`、`dispenseRef`、`dispenseReturnStatus`、`returnedItems`、`refundRefs`、`version`、`readonly` | 不要求幂等；归档后只读；服务间只读用于病案和药房 | `PRESCRIPTION_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/prescriptions/{id}/ai-review` | 门诊医生 | `prescriptionId`、`patientSnapshotRef`、`diagnosisRef`、`resultRefs`、`ragEnabled` | `aiRecordId`、`riskLevel`、`warnings`、`suggestions`、`reviewStatus` | 需要幂等；高风险发布通知 | `PRESCRIPTION_EMPTY`、`AI_DEGRADED` |
+| `GET /api/prescriptions/{id}/ai-review-records` | 门诊医生、管理员、药房人员 | `riskLevel`、`reviewStatus`、`includeRaw`、分页 | `items` 含 `aiReviewRecordId`、`aiRecordId`、`promptVersion`、`riskLevel`、`warnings`、`suggestions`、`reviewStatus`、`doctorDecision`、`createdAt` | 不要求幂等；药房只能读风险摘要；原始模型文本默认脱敏 | `FORBIDDEN` |
+| `POST /api/prescriptions/{id}/confirm` | 门诊医生 | `prescriptionId`、`doctorId`、`aiReviewRecordId`、`manualOverrideReason`、`version` | `prescriptionId`、`status`、`chargeBillPending`、`riskLevel`、`confirmedAt` | 需要幂等；发布 `PrescriptionConfirmedEvent` | `AI_REVIEW_REQUIRED`、`HIGH_RISK_OVERRIDE_REQUIRED`、`VERSION_CONFLICT` |
+| `POST /api/billing/charge-bills/{id}/pay` | 患者、收费员 | `chargeBillId`、`payMethod`、`amount`、`operatorRole`、`clientPayNo` | `paymentRecordId`、`chargeBillId`、`businessType`、`businessId`、`status`、`paidAt`、`invoiceId` | 需要幂等；发布 `PaymentSucceededEvent` | `AMOUNT_MISMATCH`、`BILL_PAID`、`BILL_CANCELLED` |
+| `POST /api/billing/refunds/apply` | 患者、收费员、药房人员 | `businessType`、`businessId`、`chargeBillId`、`reason`、`amount`、`requesterRole` | `refundRecordId`、`status`、`refundableAmount`、`requiresManualReview` | 需要幂等；发布 `RefundAppliedEvent` | `NOT_REFUNDABLE`、`EXECUTION_STARTED`、`REFUND_DUPLICATED` |
+| `GET /api/billing/refunds/{id}` | 收费员、管理员、患者、服务间 | `includeLogs`、`includeBusinessSnapshot` | `refundRecordId`、`businessType`、`businessId`、`chargeBillId`、`amount`、`status`、`refundableRules`、`operationLogs` | 不要求幂等；患者只能看本人 | `REFUND_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/billing/refunds/{id}/confirm` | 收费员、管理员 | `confirmAmount`、`confirmNote`、`operatorId`、`version` | `refundRecordId`、`status=CONFIRMED`、`confirmedAt`、`nextAction` | 前置 `APPLIED`；需要幂等；demo 可配置自动进入 `PROCESSING` | `REFUND_NOT_APPLIED`、`AMOUNT_EXCEEDS_REFUNDABLE` |
+| `POST /api/billing/refunds/{id}/process-success` | 收费员、管理员、demo 自动任务 | `processNo`、`operatorId`、`processedAt`、`version` | `refundRecordId`、`status=SUCCEEDED`、`refundedAt`、`settlementDay` | 前置 `CONFIRMED` 或 `PROCESSING`；需要幂等；唯一发布 `RefundSucceededEvent` | `REFUND_NOT_CONFIRMED`、`PROCESS_DUPLICATED` |
+| `POST /api/billing/refunds/{id}/reject` | 收费员、管理员 | `rejectReason`、`operatorId`、`version` | `refundRecordId`、`status=REJECTED`、`rejectedAt` | 前置 `APPLIED` 或 `CONFIRMED`；需要幂等；发布 `RefundRejectedEvent`，通知由 `notification-service` 消费生成 | `REFUND_TERMINAL`、`REJECT_REASON_REQUIRED` |
+| `POST /api/billing/refunds/{id}/retry` | 收费员、管理员、demo 自动任务 | `retryReason`、`operatorId`、`version` | `refundRecordId`、`status=PROCESSING`、`retryCount` | 前置 `FAILED`；需要幂等；不重复发布成功事件 | `REFUND_NOT_FAILED`、`RETRY_LIMIT_EXCEEDED` |
+| `POST /api/prescriptions/{id}/withdraw` | 门诊医生 | `reason`、`doctorId`、`version` | `prescriptionId`、`status=WITHDRAWN`、`withdrawnAt`、`chargeBillCancelStatus` | 前置 `DRAFT`、`AI_REVIEWED`、`CONFIRMED`、`WAIT_PAY` 且未支付；需要幂等；发布 `PrescriptionWithdrawnEvent`，`billing-service` 取消未支付收费单后发布 `ChargeBillCancelledEvent` | `PRESCRIPTION_ALREADY_PAID`、`VERSION_CONFLICT`、`CHARGE_BILL_ALREADY_PAID` |
+| `POST /api/prescriptions/{id}/refund-requests` | 门诊医生、患者、收费员 | `chargeBillId`、`reason`、`requesterRole`、`version` | `refundRecordId`、`prescriptionId`、`status=REFUNDING` | 前置 `PAID` 且未发药；需要幂等；调用 `billing-service` 退款申请 | `DISPENSE_ALREADY_STARTED`、`NOT_REFUNDABLE` |
+| `POST /api/pharmacy/dispenses/{id}/prepare` | 药房人员 | `pharmacistId`、`items`、`version` | `dispenseRecordId`、`status=PREPARING`、`preparedItems` | 前置 `PENDING`；需要幂等 | `DISPENSE_NOT_PENDING`、`VERSION_CONFLICT` |
+| `GET /api/pharmacy/dispenses` | 药房人员、患者、门诊医生、管理员 | `status`、`patientId`、`prescriptionId`、`visitCaseId`、`dispenseReturnStatus`、`dateRange`、分页 | `items` 含 `dispenseRecordId`、`prescriptionId`、`visitCaseId`、`patientSnapshot`、`status`、`dispenseReturnStatus`、`preparedItemsSummary`、`pharmacistId`、`availableActions` | 不要求幂等；患者只看本人；医生按就诊授权；归档后只读 | `FORBIDDEN` |
+| `GET /api/pharmacy/dispenses/{id}` | 药房人员、患者、门诊医生、管理员、服务间 | `includePrescription`、`includeReturnRecords`、`includeInventorySnapshot` | `dispenseRecordId`、`prescriptionId`、`visitCaseId`、`patientSnapshot`、`itemSnapshots`、`status`、`dispenseReturnStatus`、`returnRecords`、`refundRefs`、`dispensedAt`、`version`、`readonly` | 不要求幂等；服务间用于病案资料校验 | `DISPENSE_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/pharmacy/dispenses/{id}/ready` | 药房人员 | `pharmacistId`、`items`、`version` | `dispenseRecordId`、`status=READY`、`readyAt` | 前置 `PREPARING`；需要幂等；通知患者可取药 | `DISPENSE_NOT_PREPARING`、`VERSION_CONFLICT` |
+| `POST /api/pharmacy/dispenses/{id}/cancel-before-dispense` | 药房人员、收费员服务间 | `refundRecordId`、`reason`、`operatorId`、`version` | `dispenseRecordId`、`status=CANCELLED`、`cancelledAt` | 前置 `PENDING`、`PREPARING` 或 `READY`；退款成功且未发药；发布 `DispenseCancelledEvent`，`prescription-service` 消费后发布 `PrescriptionRefundCompletedEvent` | `DISPENSE_ALREADY_DONE`、`REFUND_NOT_SUCCEEDED` |
+| `POST /api/pharmacy/dispenses/{id}/confirm` | 药房人员 | `dispenseRecordId`、`pharmacistId`、`items`、`remark` | `dispenseRecordId`、`prescriptionId`、`status`、`dispensedAt` | 需要幂等；发布 `DispenseCompletedEvent` | `PRESCRIPTION_NOT_PAID`、`DISPENSE_ALREADY_DONE` |
+| `POST /api/pharmacy/dispenses/{id}/return-requests` | 药房人员 | `dispenseRecordId`、`returnItems`、`reason`、`requesterId`、`clientRequestId` | `returnRecordId`、`dispenseRecordId`、`status=RETURN_REQUESTED`、`refundableAmountPreview`、`refundRequired` | 需要幂等；发布 `PharmacyReturnRequestedEvent`；可同步申请退款 | `DISPENSE_NOT_DONE`、`RETURN_NOT_ALLOWED`、`RETURN_DUPLICATED` |
+| `POST /api/pharmacy/returns/{returnRecordId}/confirm` | 药房人员、收费员服务间 | `returnRecordId`、`confirmItems`、`refundRecordId` 可选、`operatorId`、`version` | `returnRecordId`、`status`、`dispenseStatus`、`refundStatus`、`confirmedAt` | 需要幂等；退款成功后发布 `PharmacyReturnCompletedEvent` | `REFUND_NOT_SUCCEEDED`、`VERSION_CONFLICT` |
+| `GET /api/pharmacy/returns/{returnRecordId}` | 药房人员、患者、门诊医生、收费员、管理员、服务间 | `includeRefund`、`includeDispense`、`includeAudit` | `returnRecordId`、`dispenseRecordId`、`prescriptionId`、`visitCaseId`、`returnItems`、`status`、`refundRecordId`、`refundStatus`、`cancelInfo`、`completedAt`、`version`、`readonly` | 不要求幂等；患者只看本人；服务间用于处方和病案读模型 | `RETURN_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/pharmacy/returns/{returnRecordId}/cancel` | 药房人员 | `returnRecordId`、`reason`、`operatorId`、`version` | `returnRecordId`、`status=CANCELLED`、`dispenseStatus=DISPENSED`、`cancelledAt` | 需要幂等；取消退药审计，不发布退款成功事件 | `RETURN_ALREADY_COMPLETED`、`VERSION_CONFLICT` |
+| `POST /api/medical-records/generate-draft` | 门诊医生 | `visitCaseId`、`inputScope`、`streamSessionId`、`aiRecordId` | `draftId`、`aiRecordId`、`status`、`structuredContent`、`warnings` | 需要幂等；保存 AI 草稿 | `VISIT_NOT_READY`、`AI_RESULT_NOT_FINAL` |
+| `POST /api/medical-records` | 门诊医生 | `visitCaseId`、`draftId`、`structuredContent`、`doctorConfirmNote`、`version` | `medicalRecordId`、`visitCaseId`、`status`、`savedAt` | 需要幂等；正式病历保存 | `DRAFT_NOT_FOUND`、`VERSION_CONFLICT` |
+| `GET /api/medical-records` | 门诊医生、患者、管理员 | `visitCaseId`、`patientId`、`doctorId`、`status`、`dateRange`、分页 | `items` 含 `medicalRecordId`、`visitCaseId`、`patientSnapshot`、`doctorSnapshot`、`status`、`confirmedAt`、`caseArchiveRef`、`readonly` | 不要求幂等；患者只看本人已确认病历；医生按接诊授权 | `FORBIDDEN` |
+| `GET /api/medical-records/{id}` | 门诊医生、患者、管理员、服务间 | `includeDraftRef`、`includeAiRefs`、`includeSupplements` | `medicalRecordId`、`visitCaseId`、`structuredContent`、`doctorConfirmNote`、`aiRecordId`、`status`、`supplementRefs`、`version`、`readonly` | 不要求幂等；归档后只读，修改只能生成补充记录 | `MEDICAL_RECORD_NOT_FOUND`、`FORBIDDEN` |
+| `POST /api/case-archives/check` | 门诊医生、管理员 | `visitCaseId`、`checkMode` | `visitCaseId`、`canArchive`、`blockingItems`、`warningItems`、`materials`、`checkedAt` | 不要求幂等；更新检查读模型 | `VISIT_NOT_FOUND` |
+| `POST /api/case-archives/archive` | 门诊医生、管理员 | `visitCaseId`、`archiveNote`、`confirmWarnings` | `caseArchiveId`、`status`、`archivedAt`、`materialSnapshots` | 需要幂等；发布 `CaseArchivedEvent` | `ARCHIVE_BLOCKED`、`ALREADY_ARCHIVED` |
+| `GET /api/case-archives/{id}` | 门诊医生、患者、管理员、服务间 | `includeMaterials`、`includeSupplements`、`includeWarnings` | `caseArchiveId`、`visitCaseId`、`patientSnapshot`、`status`、`archivedAt`、`archivedBy`、`warningSummary`、`materialSummary`、`supplementRefs`、`readonly` | 不要求幂等；患者只看本人已归档病案摘要；归档后只读 | `CASE_ARCHIVE_NOT_FOUND`、`FORBIDDEN` |
+| `GET /api/case-archives/{id}/materials` | 门诊医生、患者、管理员、服务间 | `materialType`、`blockingLevel`、`sourceService`、`includeSnapshot`、分页 | `items` 含 `materialId`、`materialType`、`sourceService`、`sourceObjectId`、`currentStatus`、`requiredStatus`、`blockingLevel`、`snapshotSummary`、`jumpRef`、`supplementRule` | 不要求幂等；患者端默认只展示可读摘要；服务间用于归档校验 | `CASE_ARCHIVE_NOT_FOUND`、`FORBIDDEN` |
+
+### 发票与日结 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `POST /api/billing/invoices/{id}/reprint` | 收费员 | `invoiceId`、`reason`、`printerId` | `invoiceId`、`printRecordId`、`printCount`、`status`、`settlementDay` | 需要幂等；不改变支付事实 | `INVOICE_VOIDED`、`PRINT_LIMIT_EXCEEDED` |
+| `POST /api/billing/invoices/{id}/void` | 收费员、管理员 | `invoiceId`、`reason`、`operatorId` | `invoiceId`、`status`、`voidedAt`、`voidReason` | 需要幂等；未锁定日结时刷新日结读模型 | `SETTLEMENT_LOCKED`、`INVOICE_ALREADY_VOIDED` |
+| `POST /api/billing/settlements/generate` | 收费员、管理员 | `cashierId`、`dateRange`、`payMethods`、`includeRefunds` | `settlementId`、`status`、`paymentSummary`、`refundSummary`、`invoiceSummary`、`differenceItems` | 需要幂等；生成日结快照 | `EMPTY_SETTLEMENT`、`PERIOD_LOCKED` |
+| `POST /api/billing/settlements/{id}/lock` | 收费员、管理员 | `settlementId`、`confirmDifference`、`operatorId` | `settlementId`、`status`、`lockedAt`、`summarySnapshot` | 需要幂等；发布日结锁定事件 | `DIFFERENCE_UNCONFIRMED` |
+| `POST /api/billing/settlements/{id}/recalculate` | 收费员、管理员 | `settlementId`、`reason`、`version` | `settlementId`、`status`、`differenceItems`、`recalculatedAt` | 需要幂等；仅未锁定可重算 | `SETTLEMENT_LOCKED`、`VERSION_CONFLICT` |
+| `POST /api/billing/settlements/{id}/adjustments` | 管理员 | `sourceSettlementId`、`businessDate`、`adjustmentApplyMode`、`effectiveSettlementId` 可选、`adjustmentType`、`amount`、`direction`、`sourceRef`、`reason`、`evidenceRefs` | `adjustmentId`、`sourceSettlementId`、`businessDate`、`adjustmentApplyMode`、`effectiveSettlementId` 可选、`status=DRAFT`、`amount`、`direction`、`includedInSummary=false`、`targetSettlementStatus`、`nextAction` | 需要幂等；创建差异调整草稿，服务端校验锁定状态并返回目标日结计算结果 | `SETTLEMENT_VOIDED`、`ADJUSTMENT_DUPLICATED`、`ADJUSTMENT_MODE_INVALID` |
+| `POST /api/billing/settlement-adjustments/{adjustmentId}/confirm` | 管理员 | `adjustmentId`、`confirmNote`、`operatorId`、`version` | `adjustmentId`、`status=CONFIRMED`、`sourceSettlementId`、`businessDate`、`adjustmentApplyMode`、`effectiveSettlementId` 可选、`includedInSummary`、`targetSettlementStatus`、`nextAction`、`confirmedAt` | 需要幂等；发布 `SettlementAdjustmentConfirmedEvent`；事件、日结详情和导出明细使用同一字段口径 | `ADJUSTMENT_INVALID`、`VERSION_CONFLICT` |
+| `POST /api/billing/settlements/{id}/exports` | 收费员、管理员 | `settlementId`、`exportType`、`format`、`includeDetails`、`operatorId` | `exportRecordId`、`fileName`、`downloadUrl`、`checksum`、`exportedAt` | 需要幂等；创建 `SettlementExportRecord` 并发布 `SettlementExportedEvent` | `SETTLEMENT_NOT_READY`、`EXPORT_GENERATION_FAILED` |
+| `GET /api/billing/settlement-exports/{exportRecordId}/download` | 收费员、管理员 | `exportRecordId` | 文件流或一次性下载地址、`checksum`、`expiresAt` | 不要求幂等；记录下载审计 | `EXPORT_NOT_FOUND`、`EXPORT_EXPIRED` |
+| `POST /api/billing/settlements/{id}/void` | 管理员 | `settlementId`、`reason`、`operatorId` | `settlementId`、`status`、`voidedAt`、`replacementRequired` | 需要幂等；保留作废审计 | `SETTLEMENT_NOT_LOCKED`、`EXPORT_ALREADY_USED` |
+
+#### `billing-service` 收费员工作台查询 API
+
+| 接口 | 调用角色 | 筛选/请求最小字段 | 响应 data 最小结构 | 权限范围 | 日结锁定展示规则 |
+|---|---|---|---|---|---|
+| `GET /api/billing/charge-bills` | 收费员、管理员、患者 | `businessType`、`status`、`patientKeyword`、`visitCaseId`、`cashierId`、`dateRange`、`settlementStatus`、分页 | `items` 含 `chargeBillId`、`businessType`、`businessId`、`patientSnapshot`、`amounts`、`status`、`invoiceStatus`、`settlementId`、`createdAt` | 患者只看本人；收费员看本人或授权窗口；管理员看全部 | 已锁定日结的收费单标记 `settlementLocked=true`，禁止原期间重算入口 |
+| `GET /api/billing/charge-bills/{id}` | 收费员、管理员、患者 | `includeItems`、`includePayments`、`includeRefunds`、`includeInvoice` | `chargeBill`、`items`、`paymentRecords`、`refundRecords`、`invoiceRefs`、`settlementRef`、`operationLogs` | 同上；服务间按 scope 读取 | 锁定后详情只读，跨日退款显示为新发生日调整 |
+| `GET /api/billing/charge-bills/{id}/items` | 收费员、管理员、患者 | `itemType`、`refundableOnly` | `items` 含目录快照、数量、单价、金额、可退标志、来源业务 | 同收费单详情 | 已锁定费用明细不得编辑，只能显示调整项 |
+| `GET /api/billing/payments` | 收费员、管理员 | `payMethod`、`status`、`cashierId`、`patientKeyword`、`dateRange`、`settlementId`、分页 | `items` 含 `paymentRecordId`、`chargeBillId`、`amount`、`payMethod`、`paidAt`、`cashierId`、`settlementStatus` | 收费员默认看本人支付；管理员可跨收费员 | 锁定支付记录展示锁定日结号，不允许作废或改金额 |
+| `GET /api/billing/refunds` | 收费员、管理员、患者 | `businessType`、`status`、`cashierId`、`patientKeyword`、`dateRange`、`settlementDay`、分页 | `items` 含 `refundRecordId`、`chargeBillId`、`businessType`、`amount`、`status`、`reason`、`refundedAt`、`settlementDay` | 患者只看本人；收费员按授权窗口；管理员全量 | 原日结锁定后产生的退款按退款日展示，并关联原收费单 |
+| `GET /api/billing/invoices` | 收费员、管理员、患者 | `invoiceNo`、`status`、`patientKeyword`、`dateRange`、`settlementId`、分页 | `items` 含 `invoiceId`、`invoiceNo`、`chargeBillId`、`amount`、`status`、`printCount`、`settlementLocked` | 患者只看本人发票 | 锁定后允许补打但不允许作废；补打挂发生日 |
+| `GET /api/billing/invoices/{id}` | 收费员、管理员、患者 | `includePrintHistory` | `invoice`、`chargeBillSummary`、`printHistory`、`voidInfo`、`settlementRef` | 同发票列表 | 已锁定展示只读锁定信息和可补打动作 |
+| `GET /api/billing/invoices/{id}/print-history` | 收费员、管理员 | `dateRange`、分页 | `items` 含 `printRecordId`、`printedAt`、`printerId`、`reason`、`settlementDay` | 收费员看授权发票，管理员全量 | 补打记录独立归属打印发生日 |
+| `GET /api/billing/settlements` | 收费员、管理员 | `cashierId`、`status`、`dateRange`、`payMethod`、分页 | `items` 含 `settlementId`、`cashierId`、`dateRange`、`status`、`paymentSummary`、`refundSummary`、`differenceSummary`、`lockedAt` | 收费员看本人日结，管理员全量 | 锁定、作废、导出状态直接控制前端动作按钮 |
+| `GET /api/billing/settlements/{id}` | 收费员、管理员 | `includeDetails`、`includeExports` | `settlement`、`paymentSummary`、`refundSummary`、`invoiceSummary`、`differenceItems`、`adjustments`、`exportRecords` | 同日结列表 | 锁定后重算按钮禁用，只允许导出、查看、按规则作废 |
+| `GET /api/billing/settlements/{id}/details` | 收费员、管理员 | `detailType`、`businessType`、分页 | `items` 含支付、退款、发票、调整项明细和来源业务引用 | 同日结列表 | 明细只读；跨日退款以调整项或退款日明细呈现 |
+| `GET /api/billing/settlements/{id}/exports` | 收费员、管理员 | `exportType`、分页 | `items` 含 `exportRecordId`、`fileName`、`exportedAt`、`operatorId`、`checksum` | 同日结列表 | 导出不改变日结事实，作废需保留已导出痕迹 |
+
+### 运维与事件可靠性 API
+
+运维 API 可由 `api-gateway` 聚合到 `/api/ops/events/...`，也可由每个服务暴露同名服务内接口后由管理端按服务筛选。默认只允许管理员、联调运维角色或带 `ops.event.manage` scope 的服务 token 访问；payload 默认脱敏，只展示业务 id、摘要、traceId、错误摘要和允许查看的 `payloadView`。
+
+| 接口 | 调用角色 | 筛选/请求最小字段 | 响应 data 最小结构 | 权限/幂等/副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `GET /api/ops/events/outbox` | 管理员、联调运维 | `sourceService`、`eventType`、`businessId`、`visitCaseId`、`status`、`dateRange`、分页 | `items` 含 `eventId`、`eventType`、`sourceService`、`businessId`、`visitCaseId`、`status`、`retryCount`、`lastError`、`payloadView`、`createdAt`、`updatedAt` | 只读；payload 按角色脱敏 | `OPS_FORBIDDEN` |
+| `GET /api/ops/events/inbox` | 管理员、联调运维 | `consumerService`、`handlerName`、`eventType`、`businessId`、`visitCaseId`、`status`、分页 | `items` 含 `eventId`、`eventType`、`sourceService`、`handlerName`、`businessId`、`visitCaseId`、`status`、`retryCount`、`lastError`、`payloadView`、`processedAt` | 只读；用于定位消费失败和旧版本跳过 | `OPS_FORBIDDEN` |
+| `GET /api/ops/events/dead-letters` | 管理员、联调运维 | `service`、`eventType`、`businessId`、`visitCaseId`、`handlerName`、`dateRange`、分页 | `items` 含 `eventId`、`eventType`、`sourceService`、`handlerName`、`businessId`、`visitCaseId`、`status=DEAD_LETTERED`、`retryCount`、`lastError`、`payloadView`、`operationAudit` | 只读；归档检查可按 visitCaseId 查询是否存在 blocking 死信 | `OPS_FORBIDDEN` |
+| `POST /api/ops/events/{eventId}/replay` | 管理员、联调运维 | `sourceService`、`targetHandler` 可选、`reason`、`operatorId` | `eventId`、`replayTaskId`、`status`、`retryCount`、`operationAudit` | 需要幂等；保留原 `eventId` 和业务幂等键，不生成新业务事实；写运维审计 | `EVENT_NOT_REPLAYABLE`、`HANDLER_NOT_FOUND` |
+| `POST /api/ops/events/{eventId}/skip` | 管理员 | `sourceService`、`handlerName`、`reason`、`operatorId`、`riskAccepted` | `eventId`、`status=SKIPPED`、`operationAudit`、`archiveImpact` | 需要幂等；只能跳过可人工确认不影响事实的事件；影响当前 visit 的 blocking 死信跳过后需写归档补充说明 | `EVENT_NOT_SKIPPABLE`、`RISK_CONFIRM_REQUIRED` |
+
+### AI 流式、Prompt 与 RAG API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `POST /api/ai/stream-sessions` | 患者、医生、医技、管理员、服务间 | `scene`、`businessObjectType`、`businessObjectId`、`inputRef` 或 `inlineInput`、`streamMode`、`ragEnabled`、`promptVersion`、`clientRequestId`、业务服务传入的授权快照 | `sessionId`、`aiRecordId`、`sseUrl=/api/ai/stream-sessions/{id}/events`、`streamAccessToken`、`status`、`expiresAt`、`supportedEvents` | 需要幂等；创建 `AiInteractionRecord` 和 `AiStreamSession`；`streamAccessToken` 绑定 session、owner、scene、业务对象、过期时间和只读 scope | `SCENE_NOT_ALLOWED`、`PROMPT_DISABLED`、`AI_CONFIG_INVALID`、`STREAM_AUTH_CONTEXT_REQUIRED` |
+| `POST /api/ai/scenes/{scene}/invoke` | 服务间、管理员测试、受控业务前端 | `scene`、`businessObjectType`、`businessObjectId`、`inputRef` 或 `inlineInput`、`ragEnabled`、`promptVersion`、`modelConfigCode` 可选、`clientRequestId`、`callerScope` | `aiRecordId`、`scene`、`parsedResult`、`rawTextRef`、`ragRefs`、`degraded`、`riskLevel`、`parseStatus`、`promptVersion`、`modelConfigSnapshot`、`durationMs` | 需要幂等；非流式统一入口；只创建 AI 记录和建议/草稿，不推进业务正式状态 | `SCENE_NOT_ALLOWED`、`BUSINESS_OBJECT_FORBIDDEN`、`PROMPT_DISABLED`、`AI_DEGRADED`、`PARSE_FAILED` |
+| `GET /api/ai/stream-sessions/{id}/events` | 会话所有者、服务间 | `streamAccessToken` query 或 Authorization header、`Last-Event-ID` header 或 `fromSequence`、`timeout` | SSE 事件：`id=sequence`、`event`、`data` 含 `sessionId`、`sequence`、`eventType`、`delta`、`ragRefs`、`partialJson`、`finalRef`、`error` | 不要求幂等；连接不中断会话事实；`ai-service` 或网关校验 token 的 session、owner、scene、业务对象和只读 scope | `SESSION_NOT_FOUND`、`SESSION_FORBIDDEN`、`STREAM_TOKEN_INVALID`、`STREAM_TOKEN_EXPIRED` |
+| `POST /api/ai/stream-sessions/{id}/cancel` | 会话所有者、服务间 | `reason`、`lastReceivedSequence` | `sessionId`、`status`、`cancelRequestedAt`、`finalSequence` | 需要幂等；终态为 `CANCELLED` 或保持已完成终态 | `SESSION_TERMINAL` |
+| `GET /api/ai/stream-sessions/{id}` | 会话所有者、服务间 | 无 | `sessionId`、`aiRecordId`、`scene`、`status`、`lastSequence`、`finalAvailable`、`error`、`degraded`、`expiresAt` | 不要求幂等 | `SESSION_NOT_FOUND` |
+| `GET /api/ai/stream-sessions/{id}/fragments` | 会话所有者、服务间 | `fromSequence`、`toSequence`、`includePayload` | `sessionId`、`fragments`、`nextSequence`、`hasMore`、`terminalStatus` | 不要求幂等；用于断线补拉 | `SEQUENCE_RANGE_INVALID` |
+| `GET /api/ai/stream-sessions/{id}/final-result` | 会话所有者、服务间 | `includeRaw`、`includeParsed` | `sessionId`、`status`、`aiRecordId`、`finalText`、`parsedResult`、`ragRefs`、`degraded`、`error` | 不要求幂等；仅终态可返回完整结果 | `FINAL_NOT_READY` |
+| `GET /api/ai/records` | 患者、医生、医技、管理员、服务间 | `scene`、`businessObjectType`、`businessObjectId`、`riskLevel`、`degraded`、`parseStatus`、`dateRange`、分页 | `items` 含 `aiRecordId`、`scene`、`businessObjectType`、`businessObjectId`、`promptVersion`、`riskLevel`、`degraded`、`parseStatus`、`streamSessionId`、`finalRef`、`createdAt` | 不要求幂等；用于审计、病案 warning、场景消费者反查 | `FORBIDDEN` |
+| `GET /api/ai/records/{aiRecordId}` | 患者、医生、医技、管理员、服务间 | `includeRaw`、`includeRagRefs`、`includePromptSnapshot`、`includeModelSnapshot` | `aiRecordId`、`scene`、`businessObjectType`、`businessObjectId`、`requestSummary`、`responseSummary`、`promptVersion`、`modelConfigSnapshot`、`ragRefs`、`parseStatus`、`riskLevel`、`degraded`、`streamSessionId`、`finalRef`、`humanConfirmationStatus`、`rawTextRef` 脱敏、`durationMs`、`errorSummary` | 不要求幂等；患者默认不返回 raw；服务间读取用于处方审核、影像分析、排班草案、病历草稿和归档快照 | `AI_RECORD_NOT_FOUND`、`AI_RECORD_FORBIDDEN` |
+| `POST /api/ai/prompt-templates` | 管理员 | `scene`、`name`、`variables`、`outputSchema`、`safetyRules`、`content` | `templateId`、`status`、`draftVersion` | 需要幂等 | `SCENE_INVALID`、`VARIABLE_INVALID` |
+| `GET /api/ai/prompt-templates` | 管理员、服务间只读 | `scene`、`status`、`keyword`、`activeOnly`、分页 | `items` 含 `templateId`、`scene`、`name`、`status`、`activeVersion`、`latestVersion`、`owner`、`updatedAt`、`versionNote` | 不要求幂等；服务间只读当前启用模板摘要 | `FORBIDDEN` |
+| `PATCH /api/ai/prompt-templates/{id}` | 管理员 | `name`、`variables`、`outputSchema`、`safetyRules`、`content`、`editNote`、`baseVersion` | `templateId`、`draftVersion`、`status=DRAFT`、`updatedAt` | 需要幂等；已发布版本不原地覆盖，生成新草稿版本 | `PROMPT_TEMPLATE_NOT_FOUND`、`VERSION_CONFLICT` |
+| `GET /api/ai/prompt-templates/{id}/versions` | 管理员、服务间只读 | `status`、`page`、`size` | `items` 含 `version`、`status`、`publishNote`、`validationReportRef`、`publishedBy`、`publishedAt`、`disabledAt`、`rollbackFrom` | 不要求幂等；用于版本说明和审计 | `PROMPT_TEMPLATE_NOT_FOUND` |
+| `POST /api/ai/prompt-templates/{id}/publish` | 管理员 | `templateId`、`version`、`validationSampleIds`、`publishNote` | `templateId`、`publishedVersion`、`status`、`validationReport` | 需要幂等；发布 `PromptTemplatePublishedEvent` | `VALIDATION_FAILED`、`VERSION_CONFLICT` |
+| `POST /api/ai/prompt-templates/{id}/rollback` | 管理员 | `targetVersion`、`reason` | `templateId`、`activeVersion`、`status`、`rollbackFrom` | 需要幂等 | `TARGET_VERSION_INVALID` |
+| `POST /api/ai/prompt-templates/{id}/disable` | 管理员 | `version` 可选、`reason`、`replacementTemplateId` 可选 | `templateId`、`disabledVersion`、`status`、`affectedScenes` | 需要幂等；禁用当前默认版本时场景必须有替代版本或进入不可用状态 | `PROMPT_IN_USE_NO_REPLACEMENT`、`PROMPT_TEMPLATE_NOT_FOUND` |
+| `POST /api/ai/knowledge-documents/import` | 管理员 | `knowledgeBaseCode`、`documentName`、`sourceType`、`contentRef`、`tags` | `documentId`、`status`、`embeddingJobId` | 需要幂等；创建文档处理任务 | `UNSUPPORTED_SOURCE` |
+| `GET /api/ai/knowledge-documents` | 管理员、医生只读 | `knowledgeBaseCode`、`status`、`tag`、`keyword`、分页 | `items` 含 `documentId`、`knowledgeBaseCode`、`documentName`、`status`、`chunkCount`、`activeIndexId`、`version`、`updatedAt` | 不要求幂等；医生只能读启用知识库摘要 | `FORBIDDEN` |
+| `GET /api/ai/knowledge-documents/{id}` | 管理员、医生只读 | `includeJobs`、`includeIndexes` | `documentId`、`knowledgeBaseCode`、`documentName`、`sourceType`、`status`、`tags`、`chunkCount`、`embeddingJobRefs`、`indexRefs`、`disabledReason`、`version` | 不要求幂等 | `KNOWLEDGE_DOCUMENT_NOT_FOUND`、`FORBIDDEN` |
+| `GET /api/ai/knowledge-documents/{id}/chunks` | 管理员、医生只读 | `keyword`、`minScore`、分页 | `items` 含 `chunkId`、`documentId`、`chunkNo`、`snippet`、`metadata`、`embeddingStatus`、`indexStatus` | 不要求幂等；医生只看可引用摘要，不返回敏感全文 | `KNOWLEDGE_DOCUMENT_NOT_FOUND` |
+| `POST /api/ai/knowledge-documents/{id}/disable` | 管理员 | `reason`、`disableIndexes`、`replacementDocumentId` 可选 | `documentId`、`status=DISABLED`、`disabledIndexIds`、`affectedScenes` | 需要幂等；禁用后 RAG 不再检索对应 chunk，历史 AI 记录保留引用快照 | `DOCUMENT_IN_USE_WARNING`、`KNOWLEDGE_DOCUMENT_NOT_FOUND` |
+| `GET /api/ai/embedding-jobs/{id}` | 管理员 | 无 | `embeddingJobId`、`status`、`documentId`、`chunkCount`、`embeddedCount`、`failedReason`、`retryable` | 不要求幂等 | `JOB_NOT_FOUND` |
+| `POST /api/ai/embedding-jobs/{id}/retry` | 管理员 | `retryReason` | `embeddingJobId`、`status`、`retryCount` | 需要幂等；重置失败步骤 | `JOB_NOT_RETRYABLE` |
+| `GET /api/ai/vector-indexes` | 管理员、服务间只读 | `knowledgeBaseCode`、`status`、`modelCode`、`enabled`、分页 | `items` 含 `indexId`、`knowledgeBaseCode`、`version`、`status`、`embeddingModel`、`dimension`、`chunkCount`、`enabled`、`builtAt` | 不要求幂等；服务间用于确认 RAG 可用性 | `FORBIDDEN` |
+| `POST /api/ai/vector-indexes/{id}/enable` | 管理员 | `enabled`、`reason` | `indexId`、`status`、`activeVersion` | 需要幂等；发布 `KnowledgeIndexReadyEvent` | `INDEX_NOT_READY` |
+| `POST /api/ai/rag/retrieval-test` | 管理员、医生 | `scene`、`query`、`knowledgeBaseCode`、`topK`、`filters` | `queryId`、`chunks` 含 `chunkId`、`score`、`source`、`snippet` | 不要求幂等；记录测试审计 | `INDEX_DISABLED` |
+
+SSE 规则：`sequence` 从 1 递增，SSE `id` 等于 sequence；客户端断线重连时优先传 `Last-Event-ID`，服务端从下一 sequence 继续发送。`final`、`error`、`cancelled` 后必须发送 `done`。完成终态为 `COMPLETED` 或 `DEGRADED_COMPLETED`；取消终态为 `CANCELLED`；错误终态为 `FAILED`。取消接口幂等，若会话已经完成则返回当前终态，不回滚最终结果。
+
+`/api/ai/scenes/{scene}/invoke` 是非流式场景的统一最小契约。业务服务通过 Feign 调用时必须携带 service scope，例如 `ai.scene.invoke` 和具体场景 scope；普通前端默认不直接调用，只有管理端测试或明确受控的业务页面可经网关访问。`scene` 必须映射到 `AiScene` 枚举，`businessObjectType` 必须与场景矩阵匹配，`inputRef` 优先引用业务服务已授权的输入快照，`inlineInput` 只用于测试或简单场景。返回的 `parsedResult` 可被业务服务保存为建议、草稿、AI 审核或分析记录；正式诊断、医嘱、处方、病历、结果、排班应用仍由业务确认接口完成。
+
+### 通知 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `GET /api/notifications` | 登录用户 | `cursor`、`size`、`type`、`readStatus`、`riskLevel` | `items` 含 `notificationId`、`title`、`type`、`content`、`jumpRef`、`read`、`createdAt`，以及 `nextCursor`、`hasMore` | 不要求幂等；按当前用户过滤 | `CURSOR_INVALID` |
+| `GET /api/notifications/pull` | 登录用户 | `afterEventId` 或 `afterCursor`、`limit` | `items`、`nextCursor`、`serverTime`、`missedCount` | 不要求幂等；用于 WebSocket 断线补拉 | `CURSOR_EXPIRED` |
+| `POST /api/notifications/{id}/read` | 登录用户 | `notificationId` | `notificationId`、`read`、`readAt` | 幂等；重复已读返回既有结果 | `NOTIFICATION_FORBIDDEN` |
+| `POST /api/notifications/read-batch` | 登录用户 | `notificationIds` 或 `beforeCursor`、`type` | `readCount`、`ignoredIds`、`latestUnreadCount` | 幂等；批量更新当前用户 delivery | `BATCH_TOO_LARGE` |
+| `GET /api/notifications/unread-count` | 登录用户 | `type`、`riskLevel` | `totalUnread`、`byType`、`byRiskLevel` | 不要求幂等 | `FORBIDDEN` |
+
+目标用户/角色广播规则：业务事件可指定 targetUsers、targetRoles、departmentId 或 visitCaseId。`notification-service` 在落表时展开为用户维度 `NotificationDelivery`，角色广播只发给当时拥有该角色且未被停用的账号。已读状态只影响当前用户 delivery，不影响同一角色下其他用户。
+
+### AI 排班 API
+
+| 接口 | 调用角色 | 请求/查询最小字段 | 响应 data 最小结构 | 幂等/事件副作用 | 关键错误 |
+|---|---|---|---|---|---|
+| `POST /api/catalog/schedule-suggestions` | 管理员 | `departmentId`、`dateRange`、`doctorIds`、`rules`、`historyRange`、`aiMode`、`streamMode`、`clientRequestId` | 流式返回 `draftId`、`status`、`generationStatus=GENERATING`、`aiRecordId`、`streamSessionId`、`sseUrl=/api/ai/stream-sessions/{streamSessionId}/events`、`streamAccessToken`、`draftVersion`、`readonly=false`、`availableActions`；非流式返回 `draftId`、`status`、`generationStatus=COMPLETED/DEGRADED_EDITABLE/GENERATE_FAILED_EDITABLE`、`aiRecordId`、`streamSessionId=null`、`draftVersion`、`itemCount`、`conflictSummary`、`readonly`、`availableActions` | 需要幂等；流式模式创建草案和 AI 流式会话后立即返回，前端直接连接 `sseUrl`；非流式模式等待 final 解析完成或失败后返回；刷新恢复走详情接口 | `DEPARTMENT_DISABLED`、`AI_DEGRADED`、`AI_STREAM_CREATE_FAILED`、`SCHEDULE_DRAFT_CREATE_FAILED` |
+| `GET /api/catalog/schedule-suggestions` | 管理员 | `departmentId`、`dateRange`、`status`、`createdBy`、分页 | `items` 含 `draftId`、`departmentId`、`dateRange`、`status`、`aiRecordId`、`streamSessionId`、`draftVersion`、`conflictSummary`、`appliedScheduleIds`、`failedReason`、`updatedAt` | 不要求幂等；管理端刷新和稍后继续编辑入口 | `FORBIDDEN` |
+| `GET /api/catalog/schedule-suggestions/{draftId}` | 管理员 | `includeItems`、`includeAiProgress`、`includeApplyResult` | `draftId`、`status`、`generationStatus`、`aiRecordId`、`streamSessionId`、`draftVersion`、`conflictSummary`、`adoptableCount`、`appliedScheduleIds`、`failedReason`、`adminRemark`、`readonly`、`availableActions` | 不要求幂等；流式中断后按该 DTO 恢复进度和最终结果 | `SCHEDULE_DRAFT_NOT_FOUND` |
+| `GET /api/catalog/schedule-suggestions/{draftId}/items` | 管理员 | `status`、`conflictOnly`、`adoptableOnly`、分页 | `items` 含 `itemId`、`suggestedDate`、`slot`、`doctorSnapshot`、`departmentSnapshot`、`quota`、`fee`、`basis`、`conflicts`、`adoptStatus`、`manualModified`、`appliedScheduleId`、`failedReason`、`version` | 不要求幂等；用于部分采纳和人工编辑恢复 | `SCHEDULE_DRAFT_NOT_FOUND` |
+| `PATCH /api/catalog/schedule-suggestions/{draftId}/items/{itemId}` | 管理员 | `doctorId`、`date`、`slot`、`quota`、`action`、`version` | `itemId`、`status`、`conflicts`、`modified` | 需要幂等；更新草案项 | `VERSION_CONFLICT` |
+| `POST /api/catalog/schedule-suggestions/{draftId}/validate` | 管理员 | `draftVersion` | `draftId`、`status`、`conflictSummary`、`items` | 不要求幂等；重新校验冲突 | `DRAFT_NOT_READY` |
+| `POST /api/catalog/schedule-suggestions/{draftId}/apply` | 管理员 | `applyMode`、`itemIds`、`confirmConflicts`、`version` | `draftId`、`appliedCount`、`failedItems`、`scheduleIds`、`status` | 需要幂等；写入正式排班并发布 `ScheduleSuggestionAppliedEvent` | `CONFLICT_UNCONFIRMED`、`VERSION_CONFLICT` |
+| `POST /api/catalog/schedule-suggestions/{draftId}/cancel` | 管理员 | `reason`、`version` | `draftId`、`status=CANCELLED`、`cancelledAt`、`readonly=true` | 需要幂等；若存在流式会话则调用 `ai-service` 取消；不删除草案审计 | `DRAFT_ALREADY_APPLIED`、`VERSION_CONFLICT` |
+
+## 核心状态机
+
+### 唯一状态枚举表
+
+| 对象 | 唯一状态字段 | 枚举值 | 归档/前端筛选口径 |
+|---|---|---|---|
+| `Registration` | `Registration.status` | `CREATED`、`WAIT_PAY_BILL_PENDING`、`WAIT_PAY`、`PAID`、`QUEUED`、`CANCEL_REQUESTED`、`REFUNDING`、`REFUND_FAILED`、`MANUAL_REVIEW_REQUIRED`、`CANCELLED`、`VISITING`、`COMPLETED` | 完整就诊归档要求 `Registration.status=COMPLETED` 且 `QueueTicket.status=FINISHED`；未形成 visit 的 `CANCELLED` 只作为挂号历史，不生成完整病案；`REFUNDING/REFUND_FAILED/MANUAL_REVIEW_REQUIRED` 均不是取消终态，需要退款成功、重试或人工闭合后才能转为 `CANCELLED` 或恢复原状态 |
+| `QueueTicket` | `QueueTicket.status` | `WAITING`、`CALLED`、`PASSED`、`RECALLED`、`IN_VISIT`、`FINISHED`、`CANCELLED` | `FINISHED` 表示候诊流程闭合；`WAITING/QUEUED` 不能作为可归档完成态 |
+| `Prescription` | `Prescription.status` | `DRAFT`、`AI_REVIEWED`、`CONFIRMED`、`WAIT_PAY`、`PAID`、`DISPENSING`、`DISPENSED`、`WITHDRAWN`、`REFUNDING`、`REFUNDED` | `WITHDRAWN`、`REFUNDED`、`DISPENSED` 是处方主流程闭合态；已发药退药不回滚 `DISPENSED` |
+| `DispenseRecord` | `DispenseRecord.status` | `PENDING`、`PREPARING`、`READY`、`DISPENSED`、`CANCELLED` | `CANCELLED` 只表示未发药退款取消；已发药后保持 `DISPENSED` |
+| `DispenseRecord` | `dispenseReturnStatus` | `NONE`、`RETURN_REQUESTED`、`PARTIAL_RETURNED`、`RETURNED`、`RETURN_CANCELLED` | `RETURN_CANCELLED` 是退药申请取消终态，不使用 `CANCELLED` 混写退药子状态 |
+| `PharmacyReturnRecord` | `PharmacyReturnRecord.status` | `REQUESTED`、`CONFIRMED`、`REFUNDING`、`COMPLETED`、`CANCELLED`、`REJECTED` | 退药记录自身可为 `CANCELLED`，映射到发药子状态 `RETURN_CANCELLED` |
+| `MedicalRecord` | `MedicalRecord.status` | `DRAFT`、`AI_DRAFT`、`CONFIRMED`、`ARCHIVED_READONLY`、`SUPPLEMENTED` | 归档检查接受 `CONFIRMED`；归档动作成功后正式病历转为 `ARCHIVED_READONLY`；归档后补充使展示态可为 `SUPPLEMENTED`，不覆盖原确认正文 |
+| `CaseArchive` | `CaseArchive.status` | `OPEN`、`CHECKING`、`BLOCKED`、`READY`、`ARCHIVED`、`SUPPLEMENTED` | `READY` 才允许归档动作，`ARCHIVED/SUPPLEMENTED` 是病案终态 |
+
+### 跨服务事实源状态表
+
+| 对象 | 状态 | 允许动作 | 前置条件 | 写入服务 | 发布事件 | 消费方反应 | 幂等键 | 补偿动作 | 终态 |
+|---|---|---|---|---|---|---|---|---|---|
+| `Registration` | `CREATED`、`WAIT_PAY_BILL_PENDING`、`WAIT_PAY`、`PAID`、`QUEUED`、`CANCEL_REQUESTED`、`REFUNDING`、`REFUND_FAILED`、`MANUAL_REVIEW_REQUIRED`、`CANCELLED`、`VISITING`、`COMPLETED` | 创建、同步建费用、支付确认、未支付退号、已支付退款退号、退款驳回恢复、退款失败重试、已接诊人工处理、人工处理闭合、接诊、完成 | 排班可用、患者有效、未重复活跃挂号 | `registration-service` | `RegistrationCreatedEvent`、`RegistrationPaidEvent`、`RegistrationCancelledEvent`、`QueueChangedEvent` | `patient-service` 绑定预问诊；`outpatient-service` 建 visit 或感知取消；`notification-service` 推送；`billing-service` 不消费 `RegistrationCreatedEvent` 建挂号费用，也不消费 `RegistrationCancelledEvent` 取消收费单；未支付收费单取消只接受同步命令 | `registration:{scheduleId}:{patientId}:{slot}`、`registrationCancel:{registrationId}:{chargeBillId}:{reasonCode}`、`registrationManualReview:{registrationId}:{reviewId}:{version}` | 挂号费用创建失败进入待补偿；未支付退号先同步取消未支付收费单，成功后取消挂号，失败保持 `WAIT_PAY` 并记录可重试取消状态；已支付退号等待 `RefundSucceededEvent(REGISTRATION)` 后取消挂号和候诊；退款驳回恢复原状态，退款失败可重试；已接诊进入人工处理，可闭合到 `CANCELLED/PAID/QUEUED/VISITING/COMPLETED` | `CANCELLED`、`COMPLETED` |
+| `QueueTicket` | `WAITING`、`CALLED`、`PASSED`、`RECALLED`、`IN_VISIT`、`FINISHED`、`CANCELLED` | 叫号、过号、重叫、接诊、结束 | 挂号已支付、医生匹配 | `registration-service` | `QueueChangedEvent` | 前端刷新队列；通知服务推送 | `queue:{ticketId}:{action}` | 误叫号可重叫或过号；退号取消候诊 | `FINISHED`、`CANCELLED` |
+| `ExaminationOrder` | `DRAFT`、`CONFIRMED`、`WAIT_PAY`、`PAID`、`TASK_CREATED`、`RESULT_COMPLETED`、`CANCELLED`、`REFUNDING`、`REFUNDED` | 草稿保存、确认、支付、任务创建、结果完成、取消、退款 | 诊断/初诊存在、项目启用 | `outpatient-service` | `MedicalOrderConfirmedEvent`、`LocalOrderReadModelUpdatedEvent` | `billing-service` 建费用；`medical-tech-service` 建任务；病案读模型刷新 | `order:{orderId}:{action}` | 未执行可退费取消；已完成只能更正或人工退款 | `RESULT_COMPLETED`、`CANCELLED`、`REFUNDED` |
+| `LabTestOrder` | `DRAFT`、`CONFIRMED`、`WAIT_PAY`、`PAID`、`TASK_CREATED`、`RESULT_COMPLETED`、`CANCELLED`、`REFUNDING`、`REFUNDED` | 与检查订单一致 | 与检查订单一致 | `outpatient-service` | `MedicalOrderConfirmedEvent` | 与检查订单一致 | `order:{orderId}:{action}` | 与检查订单一致 | `RESULT_COMPLETED`、`CANCELLED`、`REFUNDED` |
+| `TreatmentOrder` | `DRAFT`、`CONFIRMED`、`WAIT_PAY`、`PAID`、`TASK_CREATING`、`TASK_CREATED`、`EXECUTING`、`EXECUTED`、`CANCEL_REQUESTED`、`CANCELLED`、`REFUNDING`、`REFUNDED`、`MANUAL_REVIEW_REQUIRED` | 草稿保存、确认、支付读模型更新、任务创建、执行中、执行完成、取消、退款、人工处理 | 初诊存在、处置项目启用、费用已支付或退款事实明确 | `outpatient-service` | `MedicalOrderConfirmedEvent`、`LocalTreatmentOrderReadModelUpdatedEvent` | `billing-service` 建费用；`treatment-service` 建任务；病案读模型刷新 | `treatmentOrder:{orderId}:{action}` | 任务创建失败重试；未执行退款取消；已执行退款只生成财务调整和病案补充 | `EXECUTED`、`CANCELLED`、`REFUNDED` |
+| `MedicalTechTask` | `PENDING`、`ACCEPTED`、`IN_PROGRESS`、`RESULT_DRAFT`、`COMPLETED`、`CANCELLED` | 接收、开始、保存草稿、完成、退款取消 | 订单已支付，任务未重复创建 | `medical-tech-service` | `MedicalTechTaskCreatedEvent`、`MedicalTechTaskCompletedEvent`、`MedicalTechTaskCancelledEvent` | `outpatient-service` 更新订单读模型；`medical-record-service` 刷新归档资料；通知服务推送 | `medicalTechTask:{orderId}:{orderType}` | 未开始可取消；已完成只能结果更正 | `COMPLETED`、`CANCELLED` |
+| `AiPreliminaryReport` | `GENERATING`、`READY_FOR_REVIEW`、`ADOPTED`、`MODIFIED_ADOPTED`、`REJECTED`、`SUPERSEDED` | 生成、查看、采纳、修改采纳、拒绝、被新报告替代 | 医技任务已接收或执行中，AI 记录生成成功 | `medical-tech-service` | 通常不发布跨服务事件；采纳生成结果草稿后随最终结果事件传播 | 医技结果草稿可见；门诊医生只能读摘要 | `aiPreReport:{taskId}:{aiRecordId}`、`aiPreReportReview:{reportId}:{action}` | 采纳重复返回既有 `adoptedResultDraftId`；拒绝后可重新生成新报告 | `ADOPTED`、`MODIFIED_ADOPTED`、`REJECTED`、`SUPERSEDED` |
+| `TreatmentExecutionTask` | `PENDING`、`ACCEPTED`、`IN_PROGRESS`、`COMPLETED`、`CANCEL_REQUESTED`、`CANCELLED`、`MANUAL_REVIEW_REQUIRED`、`MANUAL_REVIEW_RESOLVED` | 支付后创建、接收、开始、完成、退款取消、转人工、人工处理闭合 | `PaymentSucceededEvent.businessType=TREATMENT`，`TreatmentOrder` 已确认，未重复建任务 | `treatment-service` | `TreatmentTaskCreatedEvent`、`TreatmentCancelledEvent`、`TreatmentCompletedEvent`、`TreatmentManualReviewResolvedEvent` | `outpatient-service` 更新处置订单读模型；`medical-record-service` 解除或保留归档 blocking；通知服务推送 | `treatmentTask:{treatmentOrderId}:{paymentRecordId}` | 未接收/未开始可取消；执行中退款转人工；已完成不撤销执行事实 | `COMPLETED`、`CANCELLED`、`MANUAL_REVIEW_RESOLVED` |
+| `TreatmentExecutionRecord` | `DRAFT`、`CONFIRMED`、`CORRECTED`、`VOIDED_BY_CORRECTION` | 保存执行事实、确认、更正 | 任务处于执行中或完成动作提交 | `treatment-service` | `TreatmentCompletedEvent`、`TreatmentExecutionRecordCorrectedEvent` | 门诊处置读模型和病案读模型刷新 | `treatmentRecord:{taskId}:{operatorId}:{clientRecordNo}`、`treatmentRecordCorrection:{recordId}:{version}` | 记录错误只能更正为新版本，不物理删除；已归档病案追加补充 | `CONFIRMED`、`VOIDED_BY_CORRECTION` |
+| `Prescription` | `DRAFT`、`AI_REVIEWED`、`CONFIRMED`、`WAIT_PAY`、`PAID`、`DISPENSING`、`DISPENSED`、`WITHDRAWN`、`REFUNDING`、`REFUNDED` | 保存、AI 审核、确认、支付读模型更新、发药、撤回、未发药退款、退药退款 | 诊断存在，明细有效，高风险需人工说明 | `prescription-service` | `PrescriptionConfirmedEvent`、`PrescriptionWithdrawnEvent`、`PrescriptionPaidEvent`、`PrescriptionRefundCompletedEvent`、`LocalPrescriptionReadModelUpdatedEvent` | `billing-service` 建费用或取消未支付费用；`pharmacy-service` 建发药记录；`medical-record-service` 刷新处方资料；通知服务推送风险 | `prescription:{id}:{version}:{action}` | 未支付可撤回；已支付未发药退款成功后等待 `DispenseCancelledEvent`；已发药走退药 | `DISPENSED`、`WITHDRAWN`、`REFUNDED` |
+| `ChargeBill` | `CREATED`、`WAIT_PAY`、`PAID`、`PARTIAL_REFUND`、`REFUNDING`、`REFUNDED`、`CANCELLED` | 创建、支付、退款申请、退款处理、取消 | 来源业务有效、金额匹配 | `billing-service` | `ChargeBillCreatedEvent`、`ChargeBillCancelledEvent`、`PaymentSucceededEvent`、`RefundSucceededEvent`、`RefundRejectedEvent` | 执行侧创建任务；业务侧更新支付/取消/退款读模型；通知服务推送 | `charge:{businessType}:{businessId}`、`pay:{billId}:{clientPayNo}` | 支付失败保持待支付；退款失败人工重试；未支付费用可由来源撤回取消 | `PAID`、`REFUNDED`、`CANCELLED` |
+| `RefundRecord` | `APPLIED`、`CONFIRMED`、`PROCESSING`、`SUCCEEDED`、`FAILED`、`REJECTED` | 申请、确认、处理、失败重试、驳回 | 原费用可退、下游状态允许 | `billing-service` | `RefundAppliedEvent`、`RefundSucceededEvent`、`RefundRejectedEvent` | 业务侧取消未执行任务、标记人工处理或恢复可处理状态 | `refund:{businessType}:{businessId}:{reasonCode}` | 失败可重试；执行已完成转人工；驳回后业务侧解除退款中状态 | `SUCCEEDED`、`REJECTED` |
+| `DispenseRecord` | 主状态 `PENDING`、`PREPARING`、`READY`、`DISPENSED`、`CANCELLED`；退药子状态 `NONE`、`RETURN_REQUESTED`、`PARTIAL_RETURNED`、`RETURNED`、`RETURN_CANCELLED` | 配药、发药、未发药取消、退药申请、退药完成、退药取消 | 处方已支付、药品快照有效 | `pharmacy-service` | `DispenseCompletedEvent`、`DispenseCancelledEvent`、`PharmacyReturnRequestedEvent`、`PharmacyReturnCompletedEvent` | `prescription-service`、`medical-record-service` 归档读模型刷新；`billing-service` 退款 | `dispense:{prescriptionId}:{paymentRecordId}`、`dispenseCancel:{dispenseId}:{refundRecordId}`、`pharmacyReturn:{dispenseId}:{clientRequestId}` | 未发药退款成功后取消；已发药主状态保持 `DISPENSED`，退药由子状态表达；退款失败保持 `RETURN_REQUESTED` 待重试或取消 | 主状态 `DISPENSED/CANCELLED`，退药子状态 `NONE/PARTIAL_RETURNED/RETURNED/RETURN_CANCELLED` |
+| `SettlementRecord` | `DRAFT`、`GENERATED`、`DIFFERENCE_PENDING`、`CONFIRMED`、`LOCKED`、`RECALCULATED`、`VOIDED` | 生成、差异确认、锁定、未锁定重算、作废 | 期间内支付/退款可汇总，未被其他锁定日结占用 | `billing-service` | `SettlementGeneratedEvent`、`SettlementLockedEvent`、`SettlementAdjustmentConfirmedEvent` | 收费员工作台刷新；通知调整结果 | `settlement:{cashierId}:{dateRange}:{payMethods}` | 锁定后跨日退款归属退款日或生成调整项；作废保留审计和导出痕迹；导出不改变主状态 | `LOCKED`、`VOIDED` |
+| `CaseArchive` | `OPEN`、`CHECKING`、`BLOCKED`、`READY`、`ARCHIVED`、`SUPPLEMENTED` | 检查、归档、补充 | visit 存在、资料清单可读 | `medical-record-service` | `CaseArchivedEvent` | 患者端就诊历史刷新；通知服务推送 | `archive:{visitCaseId}` | 归档前 blocking 则不归档；归档后只补充不覆盖 | `ARCHIVED` |
+| `AiStreamSession` | `CREATED`、`STREAMING`、`CANCEL_REQUESTED`、`COMPLETED`、`FAILED`、`CANCELLED`、`DEGRADED_COMPLETED`、`EXPIRED` | 开始、发送片段、取消、完成、失败、降级、过期 | 场景授权、Prompt 可用、模型配置有效 | `ai-service` | `AiStreamCompletedEvent`、`AiHighRiskDetectedEvent` | 业务服务绑定 final；通知服务推高风险 | `aiStream:{scene}:{businessObjectType}:{businessObjectId}:{clientRequestId}` | 模型失败可模拟流式降级；取消保留片段 | `COMPLETED`、`FAILED`、`CANCELLED`、`DEGRADED_COMPLETED`、`EXPIRED` |
+
+### Prompt 与 RAG 状态表
+
+| 对象 | 状态 | 允许动作 | 前置条件 | 写入服务 | 副作用 | 终态 |
+|---|---|---|---|---|---|---|
+| `PromptTemplateVersion` | `DRAFT`、`VALIDATING`、`PUBLISHED`、`DISABLED`、`ROLLED_BACK`、`FAILED_VALIDATION` | 创建草稿、校验、发布、停用、回滚 | 变量完整、schema 合法、场景有效 | `ai-service` | 发布后成为场景可选版本；回滚只改变 activeVersion，不删除历史 | `PUBLISHED`、`DISABLED`、`ROLLED_BACK` |
+| `KnowledgeDocument` | `IMPORTED`、`PARSING`、`CHUNKED`、`EMBEDDING`、`INDEXING`、`READY`、`ENABLED`、`DISABLED`、`FAILED` | 导入、解析、切分、Embedding、索引、启停、失败重试 | 文档格式支持、知识库存在 | `ai-service` | 生成 chunk、EmbeddingJob 和索引元数据 | `ENABLED`、`DISABLED` |
+| `EmbeddingJob` | `PENDING`、`RUNNING`、`PARTIAL_FAILED`、`FAILED`、`SUCCEEDED`、`RETRYING`、`CANCELLED` | 启动、重试、取消 | 文档已切分、模型配置有效 | `ai-service` | 调用 Spring AI EmbeddingModel，写入 VectorStore | `SUCCEEDED`、`FAILED`、`CANCELLED` |
+| `VectorIndexMetadata` | `BUILDING`、`READY`、`ENABLED`、`DISABLED`、`STALE`、`FAILED` | 构建、启用、停用、重建 | EmbeddingJob 成功 | `ai-service` | 被 RAG 检索使用；发布知识索引就绪事件 | `ENABLED`、`DISABLED`、`FAILED` |
+
+## 事件契约
+
+### 通用事件信封
+
+所有事件使用统一信封：`eventId`、`eventType`、`eventVersion`、`producer`、`occurredAt`、`traceId`、`tenant`、`operatorId`、`operatorRole`、`businessType`、`businessId`、`aggregateVersion`、`idempotencyKey`、`payload`。消费者以 `eventId` 去重，以 `businessId` 和 `aggregateVersion` 处理乱序。落后版本跳过并记录，缺依赖版本进入重试，超过重试阈值进入死信队列。
+
+### 关键事件表
+
+| 事件 | producer | topic | consumers | payload 最小字段 | 幂等键/版本 | 乱序与失败处理 | 读模型更新 |
+|---|---|---|---|---|---|---|---|
+| `RegistrationCreatedEvent` | `registration-service` | `registration.created.v1` | `patient-service`、`notification-service` | `registrationId`、`patientId`、`scheduleId`、`departmentId`、`doctorId`、`preConsultationSessionId`、`chargeBillId`、`amount`、`createdAt` | `registration:{scheduleId}:{patientId}:{slot}`，按挂号版本 | 预问诊会话不存在则重试或记录 warning；`billing-service` 不消费该事件创建挂号费用 | 患者挂号列表、待缴费提醒 |
+| `RegistrationPaidEvent` | `registration-service` | `registration.paid.v1` | `outpatient-service`、`patient-service`、`notification-service` | `registrationId`、`queueTicketId`、`patientId`、`doctorId`、`departmentId`、`scheduleSnapshot`、`paidAt`、`paymentRecordId` | `registration:{id}:paid:{paymentRecordId}` | 由 `PaymentSucceededEvent(REGISTRATION)` 派生；重复只返回既有候诊票 | 患者候诊、医生队列、就诊主索引 |
+| `VisitCaseCreatedEvent` | `outpatient-service` | `outpatient.visit-case.created.v1` | `patient-service`、`registration-service`、`medical-record-service`、`notification-service` | `visitCaseId`、`registrationId`、`patientId`、`doctorId`、`departmentId`、`queueTicketId`、`preConsultationSessionId`、`createdAt` | `visitCase:{registrationId}`，按 visit 版本 | 只能由 `RegistrationPaidEvent` 或补偿创建派生；重复事件按 `registrationId` 返回既有 visit；患者绑定失败进入重试 | 预问诊绑定就诊、医生接诊授权、病案主索引 |
+| `RegistrationCancelledEvent` | `registration-service` | `registration.cancelled.v1` | `outpatient-service`、`patient-service`、`notification-service` | `registrationId`、`patientId`、`queueTicketId`、`cancelReason`、`cancelPath`、`chargeBillId` 可选、`refundRecordId` 可选、`manualReviewId` 可选、`cancelledAt` | `registration:{id}:cancel:{reasonCode}:{version}` | 未支付且存在收费单时必须先同步取消未支付收费单并收到成功结果；`billing-service` 不消费本事件执行取消写入；已支付取消必须由 `RefundSucceededEvent(REGISTRATION)` 后派生；退款驳回不发布取消事件，退款失败保持可重试；已接诊人工处理未闭合前不得发布 | 患者挂号状态、队列移除、通知 |
+| `QueueChangedEvent` | `registration-service` | `registration.queue.changed.v1` | `outpatient-service`、`patient-service`、`notification-service` | `queueTicketId`、`registrationId`、`doctorId`、`departmentId`、`oldStatus`、`newStatus`、`queueNo`、`changedAt` | `queue:{ticketId}:{newStatus}:{version}` | 旧队列版本跳过；缺 visit 时仅刷新候诊读模型 | 患者候诊状态、医生队列、叫号通知 |
+| `ChargeBillCreatedEvent` | `billing-service` | `billing.charge-bill.created.v1` | `registration-service`、`outpatient-service`、`prescription-service`、`patient-service`、`notification-service` | `chargeBillId`、`businessType`、`businessId`、`patientId`、`visitCaseId`、`amount`、`itemSnapshots`、`createdAt` | `charge:{businessType}:{businessId}` | 重复创建按业务唯一键返回既有账单；金额冲突入死信 | 待缴费状态、患者费用列表、收费员工作台 |
+| `ChargeBillCancelledEvent` | `billing-service` | `billing.charge-bill.cancelled.v1` | 来源业务服务、`medical-record-service`、`notification-service` | `chargeBillId`、`businessType`、`businessId`、`cancelReason`、`sourceEventId`、`cancelledAt`、`operatorId` | `charge:{businessType}:{businessId}:cancel:{version}` | 仅未支付收费单可取消；重复取消返回既有结果；已支付冲突进入死信并提示走退款 | 待缴费列表移除、业务撤回状态、病案资料闭合 |
+| `PaymentSucceededEvent` | `billing-service` | `billing.payment.succeeded.v1` | `registration-service`、`medical-tech-service`、`treatment-service`、`prescription-service`、`outpatient-service`、`medical-record-service`、`notification-service` | `chargeBillId`、`paymentRecordId`、`businessType`、`businessId`、`patientId`、`visitCaseId`、`amount`、`paidAt`、`itemSnapshots` | `pay:{billId}:{clientPayNo}`，按收费单版本 | 下游按 businessType 分派；依赖对象缺失重试；重复支付事件忽略 | 支付状态、待执行任务、患者费用列表、通知 |
+| `RefundAppliedEvent` | `billing-service` | `billing.refund.applied.v1` | `registration-service`、`medical-tech-service`、`treatment-service`、`prescription-service`、`pharmacy-service`、`medical-record-service`、`notification-service` | `refundRecordId`、`chargeBillId`、`businessType`、`businessId`、`amount`、`reason`、`requiresManualReview`、`appliedAt` | `refund:{businessType}:{businessId}:{reasonCode}` | 下游可返回不可退或人工处理建议；不取消业务事实 | 退款申请状态、工作台待处理 |
+| `RefundSucceededEvent` | `billing-service` | `billing.refund.succeeded.v1` | `registration-service`、`medical-tech-service`、`treatment-service`、`prescription-service`、`pharmacy-service`、`medical-record-service`、`notification-service` | `refundRecordId`、`chargeBillId`、`businessType`、`businessId`、`paymentRecordId`、`amount`、`refundedAt`、`settlementDay` | `refund:{businessType}:{businessId}:{reasonCode}` | `REGISTRATION` 由 `registration-service` 幂等推进挂号和候诊取消并发布 `RegistrationCancelledEvent`、`QueueChangedEvent`；其他未执行任务取消，已执行任务转人工或生成财务调整；重复事件忽略 | 退款状态、挂号取消、任务取消、病案补充、通知 |
+| `RefundRejectedEvent` | `billing-service` | `billing.refund.rejected.v1` | `registration-service`、`medical-tech-service`、`treatment-service`、`prescription-service`、`pharmacy-service`、`medical-record-service`、`notification-service` | `refundRecordId`、`chargeBillId`、`businessType`、`businessId`、`rejectReason`、`rejectedAt`、`operatorId` | `refund:{refundRecordId}:reject:{version}` | `REGISTRATION` 解除 `REFUNDING` 并恢复可候诊或已支付状态，不发布取消事件；其他业务侧解除退款中或保留人工处理；重复驳回按版本跳过 | 退款状态通知、工作台恢复可处理状态、病案 warning |
+| `MedicalOrderConfirmedEvent` | `outpatient-service` | `outpatient.medical-order.confirmed.v1` | `billing-service`、`medical-record-service`、`notification-service` | `orderId`、`orderType`、`visitCaseId`、`patientId`、`doctorId`、`itemSnapshots`、`amount`、`clinicalPurpose`、`aiSuggestionRef` | `order:{orderId}:confirm`，按订单版本 | 旧版本跳过；费用创建失败进入死信可重放 | 费用待缴、病案资料清单、患者通知 |
+| `MedicalTechTaskCreatedEvent` | `medical-tech-service` | `medical-tech.task.created.v1` | `outpatient-service`、`medical-record-service`、`notification-service` | `taskId`、`orderId`、`orderType`、`visitCaseId`、`patientId`、`paymentRecordId`、`itemSnapshots`、`createdAt` | `medicalTechTask:{orderType}:{orderId}` | 只能由 `PaymentSucceededEvent(EXAMINATION/LAB_TEST)` 派生；重复忽略 | 医嘱任务已创建、医技待办、患者通知 |
+| `MedicalTechTaskCancelledEvent` | `medical-tech-service` | `medical-tech.task.cancelled.v1` | `outpatient-service`、`medical-record-service`、`notification-service` | `taskId`、`orderId`、`orderType`、`visitCaseId`、`refundRecordId`、`cancelReason`、`cancelledAt` | `medicalTechTask:{taskId}:cancel:{refundRecordId}` | 只允许未开始任务取消；重复事件忽略；订单读模型缺失则重试 | 检查/检验订单取消或退款取消、病案资料项 pass/warning、通知 |
+| `TreatmentTaskCreatedEvent` | `treatment-service` | `treatment.task.created.v1` | `outpatient-service`、`medical-record-service`、`notification-service` | `taskId`、`treatmentOrderId`、`visitCaseId`、`patientId`、`paymentRecordId`、`itemSnapshot`、`createdAt` | `treatmentTask:{orderId}:{paymentRecordId}` | 若门诊订单读模型缺失则重试 | 处置订单任务已创建、通知 |
+| `TreatmentCancelledEvent` | `treatment-service` | `treatment.task.cancelled.v1` | `outpatient-service`、`medical-record-service`、`notification-service` | `taskId`、`treatmentOrderId`、`visitCaseId`、`refundRecordId`、`cancelReason`、`cancelledAt` | `treatmentTask:{taskId}:cancel:{refundRecordId}` | 已完成任务不能取消，转人工事件 | 处置订单退款取消、病案资料项更新 |
+| `TreatmentCompletedEvent` | `treatment-service` | `treatment.completed.v1` | `outpatient-service`、`medical-record-service`、`notification-service` | `taskId`、`treatmentOrderId`、`visitCaseId`、`recordId`、`summary`、`materialsUsed`、`completedAt` | `treatment:{taskId}:complete` | 缺订单重试；重复完成忽略 | 处置状态、病案资料项、通知 |
+| `TreatmentExecutionRecordCorrectedEvent` | `treatment-service` | `treatment.execution-record.corrected.v1` | `outpatient-service`、`medical-record-service`、`notification-service` | `correctionId`、`taskId`、`treatmentOrderId`、`visitCaseId`、`newRecordId`、`voidedRecordId`、`correctedSummary`、`materialsUsed`、`correctionReason`、`operatorId`、`correctedAt` | `treatmentRecordCorrection:{voidedRecordId}:{newRecordId}` | 重复更正事件按 `newRecordId` 跳过；缺病案读模型重试；已归档则追加补充 | 最新有效处置摘要、病案资料补充、通知 |
+| `TreatmentManualReviewResolvedEvent` | `treatment-service` | `treatment.manual-review.resolved.v1` | `outpatient-service`、`medical-record-service`、`billing-service`、`notification-service` | `manualReviewId`、`taskId`、`treatmentOrderId`、`visitCaseId`、`conclusion`、`financialAdjustmentRef`、`allowArchive`、`reason`、`version`、`resolvedAt` | `treatmentManualReview:{taskId}:{version}` | 事件必须由人工闭合接口发布；重复版本忽略；结论变更以更高版本覆盖；`allowArchive=false` 时归档 blocking 保留；缺少必需财务调整引用时生产端不得发布，消费端发现引用不可读则重试或 blocking | 处置人工处理状态、归档 blocking 解除或保留、财务调整提示 |
+| `MedicalTechTaskCompletedEvent` | `medical-tech-service` | `medical-tech.task.completed.v1` | `outpatient-service`、`medical-record-service`、`notification-service` | `taskId`、`orderId`、`orderType`、`visitCaseId`、`resultId`、`resultSummary`、`riskLevel`、`completedAt` | `task:{taskId}:complete`，按任务版本 | `outpatient-service` 若订单读模型缺失则重试 | 医生工作台结果、病案资料项、通知 |
+| `PrescriptionConfirmedEvent` | `prescription-service` | `prescription.confirmed.v1` | `billing-service`、`medical-record-service`、`notification-service` | `prescriptionId`、`visitCaseId`、`patientId`、`doctorId`、`items`、`amount`、`aiReviewRecordId`、`riskLevel` | `prescription:{id}:confirm:{version}` | 高风险允许确认但必须带人工说明；费用失败可重放 | 处方待缴费、病案处方项、风险通知 |
+| `PrescriptionWithdrawnEvent` | `prescription-service` | `prescription.withdrawn.v1` | `billing-service`、`medical-record-service`、`notification-service` | `prescriptionId`、`visitCaseId`、`patientId`、`chargeBillId` 可选、`withdrawReason`、`withdrawnAt`、`doctorId`、`version` | `prescription:{id}:withdraw:{version}` | `billing-service` 只取消未支付收费单；已支付冲突时拒绝并要求退款；重复撤回跳过 | 处方撤回、待缴费取消、病案资料闭合 |
+| `PrescriptionPaidEvent` | `prescription-service` | `prescription.paid.v1` | `pharmacy-service`、`medical-record-service`、`notification-service` | `prescriptionId`、`chargeBillId`、`paymentRecordId`、`patientId`、`visitCaseId`、`paidAt`、`paymentEventId` | `prescription:{id}:paid:{paymentRecordId}` | 只能由 `PaymentSucceededEvent` 派生；药房若已建单则忽略 | 药房待发药、患者取药状态 |
+| `PrescriptionRefundCompletedEvent` | `prescription-service` | `prescription.refund-completed.v1` | `medical-record-service`、`notification-service`、`billing-service` 读模型 | `prescriptionId`、`visitCaseId`、`patientId`、`refundRecordId`、`chargeBillId`、`dispenseRecordId` 可选、`completedAt`、`reason` | `prescription:{id}:refundCompleted:{refundRecordId}` | 只在未发药取消或处方退款闭合后发布；重复事件按 refundRecordId 跳过 | 处方退款终态、病案处方项、患者通知 |
+| `DispenseCompletedEvent` | `pharmacy-service` | `pharmacy.dispense.completed.v1` | `prescription-service`、`medical-record-service`、`notification-service` | `dispenseRecordId`、`prescriptionId`、`visitCaseId`、`patientId`、`pharmacistId`、`dispensedAt`、`itemSnapshots` | `dispense:{recordId}:complete` | 处方读模型缺失重试 | 处方发药状态、病案发药项、通知 |
+| `DispenseCancelledEvent` | `pharmacy-service` | `pharmacy.dispense.cancelled.v1` | `prescription-service`、`medical-record-service`、`notification-service` | `dispenseRecordId`、`prescriptionId`、`visitCaseId`、`patientId`、`refundRecordId`、`cancelReason`、`cancelledAt`、`previousStatus` | `dispense:{recordId}:cancel:{refundRecordId}` | 只允许未发药状态取消；处方服务消费后推进 `REFUNDED` 并发布 `PrescriptionRefundCompletedEvent` | 未发药取消、处方退款闭合、病案资料闭合 |
+| `PharmacyReturnRequestedEvent` | `pharmacy-service` | `pharmacy.return.requested.v1` | `billing-service`、`prescription-service`、`medical-record-service`、`notification-service` | `returnRecordId`、`dispenseRecordId`、`prescriptionId`、`chargeBillId`、`visitCaseId`、`patientId`、`returnItems`、`amountPreview`、`reason`、`requestedAt` | `pharmacyReturn:{dispenseId}:{clientRequestId}` | `billing-service` 幂等创建退款申请；处方读模型进入退药中；重复事件不重复退款 | 退药申请状态、退款待处理、病案发药项更新 |
+| `PharmacyReturnCompletedEvent` | `pharmacy-service` | `pharmacy.return.completed.v1` | `prescription-service`、`medical-record-service`、`notification-service` | `returnRecordId`、`dispenseRecordId`、`prescriptionId`、`refundRecordId`、`visitCaseId`、`patientId`、`returnedItems`、`returnCompletionType`、`dispenseReturnStatus`、`completedAt` | `pharmacyReturn:{returnRecordId}:complete:{refundRecordId}` | 只能由退款成功或人工确认后发布；重复完成忽略；`prescription-service` 保持处方主状态 `DISPENSED` 并更新退药子状态；病案资料保存发药事实和退药事实 | 处方退药完成、病案补充、患者通知 |
+| `CaseArchivedEvent` | `medical-record-service` | `medical-record.case.archived.v1` | `patient-service`、`outpatient-service`、`notification-service` | `caseArchiveId`、`visitCaseId`、`patientId`、`archivedAt`、`materialSummary`、`warnings` | `archive:{visitCaseId}` | 已归档重复事件忽略 | 患者电子病历列表、就诊闭环状态 |
+| `AiStreamCompletedEvent` | `ai-service` | `ai.stream.completed.v1` | `patient-service`(`TRIAGE`)、`outpatient-service`(`DIAGNOSTIC_ASSIST/ORDER_SUGGESTION`)、`prescription-service`(`PRESCRIPTION_REVIEW`)、`medical-record-service`(`MEDICAL_RECORD_DRAFT`)、`medical-tech-service`(`EXAMINATION_REPORT_ASSIST/LAB_REPORT_ASSIST/IMAGE_ANALYSIS`)、`catalog-service`(`SCHEDULE_SUGGESTION`)、`notification-service` | `sessionId`、`aiRecordId`、`scene`、`businessObjectType`、`businessObjectId`、`analysisId` 当 `scene=IMAGE_ANALYSIS` 时必填或可由 `businessObjectType + businessObjectId + sessionId` 唯一反查、`terminalStatus`、`finalRef`、`finalVersion`、`degraded`、`completedAt` | `aiStream:{sessionId}:completed:{finalVersion}` | 业务服务只绑定 final，不自动推进正式状态；重复完成按 scene 业务键忽略；`IMAGE_ANALYSIS` 由 `medical-tech-service` 以 `imageAnalysis:{analysisId}:{sessionId}:final:{finalVersion}` 写回，记录缺失重试后死信，overlay 解析失败置为可复核失败态，只在首次成功写回或高风险时触发通知 | AI 草稿/建议可见、影像分析写回、通知 |
+| `AiHighRiskDetectedEvent` | `ai-service` | `ai.high-risk.detected.v1` | `notification-service`、相关业务服务 | `aiRecordId`、`scene`、`businessObjectType`、`businessObjectId`、`riskLevel`、`riskSummary`、`targetRoles` | `aiRisk:{aiRecordId}` | 通知失败不回滚 AI 记录，进入通知重试 | 风险提示、通知列表 |
+| `PromptTemplatePublishedEvent` | `ai-service` | `ai.prompt-template.published.v1` | 相关业务服务、`notification-service` | `templateId`、`scene`、`publishedVersion`、`publishedAt`、`publisherId` | `prompt:{templateId}:{version}:publish` | 消费方刷新 prompt 版本缓存；失败可重试 | 管理端提示、AI 配置读模型 |
+| `KnowledgeIndexReadyEvent` | `ai-service` | `ai.knowledge-index.ready.v1` | 相关业务服务、`notification-service` | `indexId`、`knowledgeBaseCode`、`version`、`chunkCount`、`enabled` | `knowledge:{indexId}:{version}:ready` | 缓存刷新失败不影响索引事实 | RAG 可用状态、管理端通知 |
+| `ScheduleSuggestionAppliedEvent` | `catalog-service` | `catalog.schedule-suggestion.applied.v1` | `registration-service`、`notification-service` | `draftId`、`departmentId`、`dateRange`、`appliedItems`、`failedItems`、`scheduleIds`、`appliedAt`、`operatorId` | `scheduleSuggestion:{draftId}:apply:{version}` | 排班缓存刷新失败可重试；已存在 scheduleId 跳过；病案归档不依赖排班草案应用事件 | 可挂号号源刷新、管理端通知 |
+| `SettlementGeneratedEvent` | `billing-service` | `billing.settlement.generated.v1` | `notification-service`、`billing-service` 内部读模型 | `settlementId`、`cashierId`、`dateRange`、`status`、`paymentSummary`、`refundSummary`、`differenceSummary`、`generatedAt` | `settlement:{cashierId}:{dateRange}:{payMethods}` | 重复生成返回既有日结；汇总差异进入待确认 | 收费员工作台、日结通知 |
+| `SettlementLockedEvent` | `billing-service` | `billing.settlement.locked.v1` | `notification-service`、`billing-service` 内部读模型 | `settlementId`、`cashierId`、`dateRange`、`summarySnapshot`、`lockedAt`、`operatorId` | `settlement:{id}:lock:{version}` | 锁定事件重复忽略；后续退款归属发生日或调整项 | 日结只读锁定状态、通知 |
+| `SettlementAdjustmentConfirmedEvent` | `billing-service` | `billing.settlement-adjustment.confirmed.v1` | `notification-service`、`billing-service` 内部读模型 | `adjustmentId`、`sourceSettlementId`、`effectiveSettlementId` 可选、`businessDate`、`adjustmentApplyMode`、`includedInSummary`、`targetSettlementStatus`、`nextAction`、`adjustmentType`、`amount`、`direction`、`sourceRef`、`reason`、`voidedByAdjustmentId` 可选、`confirmedAt`、`operatorId` | `settlementAdjustment:{adjustmentId}:confirm:{version}` | 重复确认忽略；`CURRENT_UNLOCKED_SETTLEMENT` 触发当前日结重算；`NEXT_OPEN_SETTLEMENT` 等待下一未锁定日结汇总写入 effective；已参与汇总的调整作废只能用反向调整冲销 | 日结差异说明、收费员工作台、日结详情和导出 DTO |
+| `SettlementExportedEvent` | `billing-service` | `billing.settlement.exported.v1` | `notification-service`、`billing-service` 内部读模型 | `exportRecordId`、`settlementId`、`exportType`、`format`、`fileName`、`checksum`、`exportedAt`、`operatorId` | `settlementExport:{settlementId}:{exportType}:{format}:{version}` | 重复导出返回既有导出记录；文件生成失败不改变日结事实 | 导出记录、作废限制提示 |
+| `PermissionChangedEvent` | `auth-service` | `auth.permission.changed.v1` | `api-gateway`、所有业务服务、`notification-service` | `roleId`、`changedPermissions`、`permissionsVersion`、`changedAt`、`operatorId`、`affectedAccountIds` 可选 | `permission:{roleId}:{permissionsVersion}` | 消费方按版本刷新权限缓存；旧版本跳过；失败可重试 | 网关和服务权限缓存失效、管理端通知 |
+| `NotificationRequestedEvent` | 任意业务服务 | `notification.requested.v1` | `notification-service` | `targetUsers`、`targetRoles`、`departmentId`、`visitCaseId`、`type`、`title`、`content`、`jumpRef`、`riskLevel` | `notify:{sourceEventId}:{target}` | 同源同目标只生成一条通知；投递失败可补拉 | 通知记录、未读数 |
+
+状态机中列为跨服务发布事件的名称必须出现在关键事件表；若某个服务只需要本地事务内事件，命名为 `Local...Event` 并不进入跨服务 topic。`ExaminationOrder`、`LabTestOrder`、`TreatmentOrder`、处方详情和药房工作台的读模型刷新均属于本服务内部本地事件，不作为跨服务契约。医嘱链路最小依赖事件采用本章前述固定子集；全系统事件目录还包含账号权限、排班、AI、通知、日结和病案等跨服务事件。任何状态机、Saga 或 API 副作用新增跨服务事件时，必须同步补充关键事件表的 producer、consumer、topic、payload、幂等键、失败处理和读模型副作用。
+
+## AI 流式场景绑定
+
+| 场景 | 支持流式 | businessObjectType | inputRef/inlineInput | final 转换结果 | 业务确认接口 |
+|---|---|---|---|---|---|
+| 预问诊/分诊 | 是 | `PRE_CONSULTATION_SESSION` | 预问诊消息、患者主诉、病史 | 分诊摘要、推荐科室和医生、紧急程度，写回 `PreConsultationSession` | 患者挂号接口引用 `preConsultationSessionId` |
+| 辅助诊断 | 是 | `VISIT_CASE` | 初诊记录、预问诊摘要、历史摘要 | 诊断建议记录和风险提示，不直接成为诊断 | `POST /api/outpatient/diagnoses/confirm` |
+| 医嘱建议 | 是 | `VISIT_CASE` | 初诊、诊断草稿、目录上下文 | 检查/检验/处置建议草稿 | `POST /api/outpatient/orders` 与 `confirm` |
+| 处方审核 | 是 | `PRESCRIPTION` | 处方明细、诊断、过敏史、检查检验结果 | AI 审核记录、风险等级、高风险事件 | `POST /api/prescriptions/{id}/confirm` |
+| 病历生成 | 是 | `VISIT_CASE` | 预问诊、初诊、结果、处置、处方、诊断 | `MedicalRecordDraft` 草稿 | `POST /api/medical-records` 保存正式病历 |
+| 检查初步报告 | 是 | `MEDICAL_TECH_TASK` | 检查订单、影像摘要、附件元数据 | `AiPreliminaryReport` | 医技结果保存或 AI 初步报告复核接口 |
+| 检验初步报告 | 是 | `MEDICAL_TECH_TASK` | 检验指标、项目参考值、患者上下文 | `AiPreliminaryReport` | 医技结果保存或 AI 初步报告复核接口 |
+| 影像 AI 分析 | 可流式文本，叠加层一次性返回 | `IMAGE_ATTACHMENT` | 影像元数据、示例图引用、检查任务 | `ImageAiAnalysisRecord`，含 overlay JSON | `POST /api/medical-tech/images/{imageId}/analysis/{analysisId}/review` |
+| AI 医生排班 | 可流式 | `SCHEDULE_SUGGESTION_DRAFT` | 科室、日期范围、医生可用性、历史量 | `ScheduleSuggestionDraft` 和明细 | 排班草案校验与应用接口 |
+
+`POST /api/ai/stream-sessions` 必须校验 scene 与调用角色、业务对象类型是否匹配。`final` 事件只生成草稿、建议或审核记录；业务状态推进必须由对应业务确认接口完成，并引用 `aiRecordId` 或 `sessionId`。
+
+### AI 场景入口矩阵
+
+| 场景 | 前端优先调用入口 | 业务服务编排入口 | `ai-service` 场景入口 | 非流式 | 流式 | 最终落库确认 |
+|---|---|---|---|---|---|---|
+| 预问诊/分诊 | `POST /api/patient/pre-consultations/{id}/triage` | `patient-service` 汇总会话、患者档案、目录偏好后调用 AI | `POST /api/ai/scenes/triage/invoke` 或 `POST /api/ai/stream-sessions(scene=TRIAGE)`，仅服务间或受控网关 | 支持，直接返回推荐结果和摘要 | 支持，由患者服务返回 SSE URL | `patient-service` 写回 `PreConsultationSession`；挂号接口引用会话 |
+| 辅助诊断 | `POST /api/outpatient/visits/{visitCaseId}/ai-diagnosis` | `outpatient-service` 汇总初诊、预问诊、历史摘要和 RAG refs | `DIAGNOSTIC_ASSIST` 场景 | 支持，返回诊断建议记录 | 支持，生成建议片段 | `POST /api/outpatient/diagnoses/confirm` 由医生确认诊断 |
+| 检查/检验/处置建议 | `POST /api/outpatient/visits/{visitCaseId}/ai-order-suggestions` | `outpatient-service` 汇总诊断草稿、目录上下文和患者信息 | `ORDER_SUGGESTION` 场景 | 支持，返回医嘱建议草稿 | 支持 | `POST /api/outpatient/orders` 和 `confirm` 创建正式医嘱 |
+| 处方审核/用药建议 | `POST /api/prescriptions/{id}/ai-review` | `prescription-service` 汇总处方、诊断、过敏史、检查检验结果 | `PRESCRIPTION_REVIEW` 场景 | 支持，医生开方页默认可用 | 支持，高风险可边生成边提示 | `POST /api/prescriptions/{id}/confirm` 绑定审核记录和人工说明 |
+| 病历生成 | `POST /api/medical-records/generate-draft` 或先建流式会话 | `medical-record-service` 汇总病案资料清单和医生输入 | `MEDICAL_RECORD_DRAFT` 场景 | 支持，返回草稿结构 | 支持，医生端逐段回填 | `POST /api/medical-records` 保存正式病历 |
+| 检查初步报告 | `POST /api/medical-tech/tasks/{id}/ai-preliminary-report` | `medical-tech-service` 汇总检查任务、附件和订单快照 | `EXAMINATION_REPORT_ASSIST` 场景 | 支持 | 支持 | 医技结果保存或 AI 初步报告复核接口采纳 |
+| 检验初步报告 | `POST /api/medical-tech/tasks/{id}/ai-preliminary-report` | `medical-tech-service` 汇总检验指标、参考值和患者上下文 | `LAB_REPORT_ASSIST` 场景 | 支持 | 支持 | 医技结果保存或 AI 初步报告复核接口采纳 |
+| 影像 AI 分析 | `POST /api/medical-tech/images/{imageId}/analysis` | `medical-tech-service` 传影像元数据、示例图引用和检查任务 | `IMAGE_ANALYSIS` 场景 | 支持，overlay 一次性返回 | 支持文本说明流式，overlay final 返回 | `POST /api/medical-tech/images/{imageId}/analysis/{analysisId}/review` 复核 |
+| AI 医生排班 | `POST /api/catalog/schedule-suggestions` | `catalog-service` 汇总医生、科室、历史量和规则 | `SCHEDULE_SUGGESTION` 场景 | 支持，生成草案 | 支持，管理端展示生成进度 | 排班草案校验与 `apply` 写入正式排班 |
+| RAG 检索测试 | `POST /api/ai/rag/retrieval-test` | 无业务推进，仅管理端或医生测试 | `RagRetrievalService` | 支持 | 不需要 | 不写业务状态，只记录测试审计 |
+
+优先级规则：前端业务页面优先调用业务服务 BFF 或业务资源接口；`/api/ai/stream-sessions` 只用于通用流式会话创建、管理端测试或业务服务已明确授权的场景；`/api/ai/scenes/*` 是服务间场景入口，默认不让普通前端绕过业务服务直接调用。任何 AI final 都只是草稿、建议、审核或分析记录，正式业务状态只能由上表的业务确认接口写入。
+
+## 病案归档资料清单
+
+| 资料项 | 来源服务 | 来源对象 | 读取方式 | 完成判定 | blocking/warning | 归档快照 | 归档后补充规则 |
+|---|---|---|---|---|---|---|---|
+| 挂号与候诊 | `registration-service` | `Registration`、`QueueTicket` | 服务查询或事件读模型 | 挂号未取消且接诊完成 | blocking | 挂号号源、医生、科室、时间、候诊状态 | 只能补充说明，不改原始挂号事实 |
+| 预问诊摘要 | `patient-service` | `PreConsultationSession` | 授权查询 | 已绑定 visit 或明确无预问诊 | warning | 主诉、症状、AI 分诊摘要、aiRecordId | 可补充人工摘要 |
+| 初诊记录 | `outpatient-service` | `InitialConsultationRecord` | 本地/服务查询 | 医生已保存 | blocking | 首诊文本、体征、医生、时间 | 更正生成补充记录 |
+| 检查订单与结果 | `outpatient-service`、`medical-tech-service` | `ExaminationOrder`、`ExaminationResult` | 事件读模型加详情查询 | 有检查订单则必须结果完成或已退款取消 | blocking | 订单快照、支付状态、报告摘要、附件引用 | 结果更正作为补充版本 |
+| 检验订单与结果 | `outpatient-service`、`medical-tech-service` | `LabTestOrder`、`LabTestResult` | 事件读模型加详情查询 | 有检验订单则必须结果完成或已退款取消 | blocking | 订单快照、指标摘要、报告摘要 | 结果更正作为补充版本 |
+| 处置记录 | `outpatient-service`、`treatment-service` | `TreatmentOrder`、`TreatmentExecutionRecord` | 事件读模型加详情查询 | 有处置订单则必须完成、退款取消或人工处理闭合 | blocking | 处置项目、执行人、执行时间、摘要、退款说明 | 可追加执行补充说明 |
+| 诊断记录 | `outpatient-service` | `DiagnosisRecord` | 本地/服务查询 | 至少一个有效确诊或初步诊断 | blocking | 诊断文本、编码、依据、医生 | 更正为新版本 |
+| 处方与 AI 审核 | `prescription-service` | `Prescription`、AI 审核引用 | 服务查询 | 有处方则必须确认；高风险需人工说明 | blocking | 处方明细、模板来源、aiReviewRecordId、风险级别 | 退药后补充退药事实 |
+| 收费支付与退款 | `billing-service` | `ChargeBill`、`PaymentRecord`、`RefundRecord` | 服务查询或事件读模型 | 应缴费用已支付、取消或退款完成 | blocking | 收费单、支付、退款、发票摘要 | 日结不改变病案，仅补充财务说明 |
+| 发药 | `pharmacy-service` | `DispenseRecord` | 事件读模型加详情查询 | 已支付处方必须发药、退药或取消 | blocking | 发药人、时间、药品快照、退药状态 | 退药作为补充资料 |
+| 正式病历 | `medical-record-service` | `MedicalRecord` | 本地查询 | 医生已确认保存 | blocking | 病历结构化内容、医生、确认时间 | 补充记录，不覆盖已归档文本 |
+| AI 相关记录 | `ai-service` | `AiInteractionRecord` | 服务查询 | AI 调用失败不阻止主流程，需记录降级 | warning | 场景、promptVersion、modelConfig、ragRefs、degraded | 可补充 AI 调用说明 |
+| 通知投递 | `notification-service` | `NotificationRecord` | 服务查询 | 通知失败不影响医疗事实 | warning | 关键通知摘要、投递状态 | 可重放通知，不改病案状态 |
+
+归档检查响应必须返回 `materials`、`blockingItems` 和 `warningItems`。每个缺项包含 `materialType`、`sourceService`、`sourceObjectId`、`currentStatus`、`requiredStatus`、`message`、`actionHint` 和 `jumpRef`，前端可直接展示并跳转处理。
+
+### 病案归档资料来源策略
+
+`medical-record-service` 对归档资料采用混合读取策略：工作台预览和缺项提示优先使用本服务事件读模型；正式归档动作必须对 blocking 资料实时调用事实源服务校验，warning 资料允许使用读模型并记录最大滞后。服务间查询均走 Feign/service token，超时默认 2 秒，重试默认 2 次；重试后仍失败时，blocking 资料按 `SOURCE_UNAVAILABLE_BLOCKING` 阻止归档，warning 资料按 `SOURCE_UNAVAILABLE_WARNING` 允许医生确认后归档。
+
+| 资料项 | 事实源服务 | 推荐读取方式 | 服务间 API | 读模型事件 | 最大滞后 | 读取失败规则 | 重试策略 |
+|---|---|---|---|---|---|---|---|
+| 挂号与候诊 | `registration-service` | 正式归档实时查询，预览用读模型 | `GET /api/registrations/{registrationId}` | `RegistrationPaidEvent`、`QueueChangedEvent`、`RegistrationCancelledEvent` | 30 秒 | blocking，无法确认接诊完成时不允许归档 | Feign 超时后重试 2 次，仍失败进入 blocking |
+| 预问诊摘要 | `patient-service` | 授权实时查询优先，读模型兜底 | `GET /api/patient/pre-consultations/{id}/doctor-summary` | `VisitCaseCreatedEvent` 绑定读模型 | 5 分钟 | warning，缺失摘要不阻止归档但记录原因 | 重试 1 次，失败写 warning |
+| 初诊与诊断 | `outpatient-service` | 本地 visit 引用加实时查询 | `GET /api/outpatient/visits/{visitCaseId}`、`GET /api/outpatient/visits/{visitCaseId}/overview`、`GET /api/outpatient/visits/{visitCaseId}/diagnoses`、`GET /api/outpatient/diagnoses/{diagnosisId}` | 本服务本地事实或 `LocalVisitOverviewUpdatedEvent` | 0 秒 | blocking，缺初诊或当前有效诊断不允许归档；诊断版本不可读时不使用概览兜底 | 本地查询无重试，跨服务查询重试 2 次 |
+| 检查/检验订单 | `outpatient-service` | 正式归档实时查询订单，事件读模型辅助 | `GET /api/outpatient/orders/{id}` | `MedicalOrderConfirmedEvent`、退款/任务事件 | 30 秒 | blocking，订单状态未知不允许归档 | 重试 2 次，失败进入 blocking |
+| 医技任务与结果 | `medical-tech-service` | 正式归档实时查询任务和结果 | `GET /api/medical-tech/tasks/{taskId}`、`GET /api/medical-tech/results/{resultId}` | `MedicalTechTaskCreatedEvent`、`MedicalTechTaskCompletedEvent`、`MedicalTechTaskCancelledEvent` | 30 秒 | blocking，结果或取消事实无法确认不允许归档 | 重试 2 次；若结果附件读取失败但结果文本可读，则附件 warning |
+| 影像附件与 AI 分析 | `medical-tech-service` | 结果归档实时查询附件元数据，内容不强制下载 | `GET /api/medical-tech/tasks/{taskId}/images`、`GET /api/medical-tech/images/{imageId}` | 医技结果完成事件携带附件摘要 | 5 分钟 | 影像元数据缺失为 warning；结果依赖的关键附件缺失为 blocking | 元数据重试 2 次；内容 URL 失败可后续补充 |
+| 处置订单与执行 | `outpatient-service`、`treatment-service` | 订单实时查询，执行任务/人工闭合实时查询 | `GET /api/outpatient/orders/{id}`、`GET /api/treatment/tasks/{taskId}`、`GET /api/treatment/execution-records/{recordId}`、`GET /api/treatment/manual-reviews/{id}` | `TreatmentTaskCreatedEvent`、`TreatmentCompletedEvent`、`TreatmentManualReviewResolvedEvent` | 30 秒 | blocking，执行未闭合或 `allowArchive=false` 不允许归档 | 重试 2 次；人工闭合事件死信需运维处理 |
+| 处方与 AI 审核 | `prescription-service` | 正式归档实时查询处方详情 | `GET /api/prescriptions/{id}`、`GET /api/prescriptions/{id}/ai-review-records` | `PrescriptionConfirmedEvent`、`PrescriptionPaidEvent`、发药/退药事件 | 30 秒 | blocking，高风险缺人工说明或状态未知不允许归档 | 重试 2 次，失败进入 blocking |
+| 收费支付与退款 | `billing-service` | 正式归档实时查询费用和退款 | `GET /api/billing/charge-bills/{id}`、`GET /api/billing/refunds/{id}` | `ChargeBillCreatedEvent`、`PaymentSucceededEvent`、`RefundSucceededEvent` | 30 秒 | blocking，费用未闭合或退款处理中不允许归档 | 重试 2 次；日结详情失败不阻止医疗归档，仅 warning |
+| 发药与退药 | `pharmacy-service` | 正式归档实时查询发药和退药详情 | `GET /api/pharmacy/dispenses/{id}`、`GET /api/pharmacy/returns/{id}` | `PrescriptionPaidEvent`、`DispenseCompletedEvent`、`PharmacyReturnRequestedEvent`、`PharmacyReturnCompletedEvent` | 30 秒 | blocking，待发药或退药中不允许归档；退药完成可归档 | 重试 2 次，失败进入 blocking |
+| 正式病历 | `medical-record-service` | 本地强一致查询 | `GET /api/medical-records/{id}` | 本地保存事件 | 0 秒 | blocking，正式病历缺失不允许归档 | 本地查询无网络重试 |
+| AI 记录 | `ai-service` | 读模型加按需实时查询 | `GET /api/ai/records`、`GET /api/ai/records/{aiRecordId}` 或流式 final 查询 | `AiStreamCompletedEvent`、`AiHighRiskDetectedEvent` | 5 分钟 | warning，AI 降级、RAG 未命中或查询失败不阻止人工确认后的归档；若业务资料必须引用 AI 审核则由处方/医技事实源校验人工确认 | 重试 1 次，失败写 warning |
+| 通知投递 | `notification-service` | 读模型或通知服务查询 | `GET /api/notifications` 管理过滤或内部通知详情 | `NotificationRequestedEvent` 和业务事件 | 5 分钟 | warning，通知不是医疗事实源 | 不重试或异步补拉 |
+| Outbox/Inbox | 各服务 | 运维 API 查询当前 visit 相关死信 | `GET /api/ops/events/dead-letters?visitCaseId=...` | 各服务运维表 | 30 秒 | 影响当前 visit 的 dead-letter 为 blocking，明确不影响事实的可人工跳过 | 运维重放或跳过后重新归档检查 |
+
+### 病案归档边界状态映射
+
+| 资料项 | 状态来源 | 状态字段 | currentStatus | 归档级别 | requiredStatus | actionHint | jumpRef | 归档后补充规则 |
+|---|---|---|---|---|---|---|---|---|
+| 挂号 | `registration-service` | `Registration.status` | `CREATED`、`WAIT_PAY_BILL_PENDING`、`WAIT_PAY`、`PAID`、`QUEUED`、`VISITING` | blocking | 完整就诊要求 `COMPLETED`；未形成 visit 的取消挂号要求 `CANCELLED` | 完成缴费、接诊并结束就诊，或取消挂号 | `registration.detail` | 不允许归档 |
+| 候诊 | `registration-service` | `QueueTicket.status` | `WAITING`、`CALLED`、`PASSED`、`RECALLED`、`IN_VISIT` | blocking | `FINISHED` 或 `CANCELLED` | 完成接诊和候诊结束 | `registration.queue.detail` | 不允许归档 |
+| 挂号取消 | `registration-service` | `Registration.status` + `VisitCase` 是否存在 | `CANCELLED` 且未形成 `VisitCase` | pass | `CANCELLED` | 无需归档为完整就诊，只保留挂号取消记录 | `registration.detail` | 作为患者历史挂号记录，不生成完整病案 |
+| 挂号退号人工处理 | `registration-service` | `Registration.status` + `RegistrationCancelManualReview.allowArchive` | `MANUAL_REVIEW_REQUIRED` | blocking | `CANCELLED` 或 `COMPLETED/PAID/QUEUED/VISITING` 且人工结论允许继续处理；归档要求 `allowArchive=true` 且就诊链路最终闭合 | 完成退号人工处理闭合，必要时补充财务引用或恢复候诊/就诊状态 | `registration.cancel-manual-review` | 人工结论和财务引用作为病案补充或 warning 保存 |
+| 候诊完成 | `registration-service` | `QueueTicket.status` | `FINISHED` | pass | `FINISHED` | 无 | `outpatient.visit.overview` | 挂号事实只读保存 |
+| 检查订单 | `outpatient-service` | `ExaminationOrder.status` | `DRAFT`、`CONFIRMED`、`WAIT_PAY` | blocking | `RESULT_COMPLETED`、`CANCELLED` 或 `REFUNDED` | 确认缴费并完成检查，或取消/退款闭合 | `outpatient.order.detail` | 不允许归档 |
+| 检查任务 | `medical-tech-service` | `MedicalTechTask.status` | `PENDING`、`ACCEPTED`、`IN_PROGRESS`、`RESULT_DRAFT` | blocking | `COMPLETED` 或 `CANCELLED` | 完成检查任务并保存正式结果，或退款取消 | `medical-tech.task.detail` | 不允许归档 |
+| 检查退款取消 | `outpatient-service` + `medical-tech-service` | `ExaminationOrder.status` + `MedicalTechTask.status` | `REFUNDED` + `CANCELLED` | pass | `REFUNDED` + `CANCELLED` | 无 | `medical-tech.task.detail` | 保存取消原因和退款快照 |
+| 检查结果 | `medical-tech-service` | `ExaminationResult.status` | `COMPLETED` | pass | `COMPLETED` | 无 | `medical-tech.result.detail` | 归档后结果更正追加补充版本 |
+| 检验订单 | `outpatient-service` | `LabTestOrder.status` | `DRAFT`、`CONFIRMED`、`WAIT_PAY` | blocking | `RESULT_COMPLETED`、`CANCELLED` 或 `REFUNDED` | 确认缴费并完成检验，或取消/退款闭合 | `outpatient.order.detail` | 不允许归档 |
+| 检验任务 | `medical-tech-service` | `MedicalTechTask.status` | `PENDING`、`ACCEPTED`、`IN_PROGRESS`、`RESULT_DRAFT` | blocking | `COMPLETED` 或 `CANCELLED` | 完成检验任务并保存正式结果，或退款取消 | `medical-tech.task.detail` | 不允许归档 |
+| 检验退款取消 | `outpatient-service` + `medical-tech-service` | `LabTestOrder.status` + `MedicalTechTask.status` | `REFUNDED` + `CANCELLED` | pass | `REFUNDED` + `CANCELLED` | 无 | `medical-tech.task.detail` | 保存取消原因和退款快照 |
+| 检验结果 | `medical-tech-service` | `LabTestResult.status` | `COMPLETED` | pass | `COMPLETED` | 无 | `medical-tech.result.detail` | 归档后结果更正追加补充版本 |
+| 处方草稿 | `prescription-service` | `Prescription.status` | `DRAFT`、`AI_REVIEWED` | warning | `CONFIRMED` 或 `WITHDRAWN` | 医生确认处方或撤回草稿 | `prescription.detail` | 未确认草稿不作为正式治疗资料 |
+| 处方支付 | `prescription-service` | `Prescription.status` | `CONFIRMED`、`WAIT_PAY` | blocking | `PAID`、`DISPENSED`、`WITHDRAWN` 或 `REFUNDED` | 完成支付，或撤回/退款闭合 | `billing.charge.detail` | 不允许归档 |
+| 处方发药 | `prescription-service` | `Prescription.status` | `PAID`、`DISPENSING` | blocking | `DISPENSED` 或 `REFUNDED` | 药房完成发药，或未发药退款闭合 | `pharmacy.dispense.detail` | 不允许归档 |
+| 处方退款 | `prescription-service` | `Prescription.status` | `REFUNDING` | blocking | `REFUNDED` 或恢复可处理状态 | 等待退款成功、驳回或人工处理 | `billing.refund.detail` | 不允许归档 |
+| 处方终态 | `prescription-service` | `Prescription.status` | `DISPENSED`、`REFUNDED`、`WITHDRAWN` | pass | 当前终态；`REFUNDED` 必须由 `PrescriptionRefundCompletedEvent` 或同等事实闭合 | 无 | `prescription.detail` | 退药后追加补充资料 |
+| 发药主状态 | `pharmacy-service` | `DispenseRecord.status` | `PENDING`、`PREPARING`、`READY` | blocking | `DISPENSED` 或 `CANCELLED` | 完成发药或取消未发药 | `pharmacy.dispense.detail` | 不允许归档 |
+| 发药完成 | `pharmacy-service` | `DispenseRecord.status` | `DISPENSED` | pass | `DISPENSED` | 无 | `pharmacy.dispense.detail` | 后续退药作为病案补充 |
+| 退药处理中 | `pharmacy-service` | `DispenseRecord.dispenseReturnStatus` | `RETURN_REQUESTED` | blocking | `PARTIAL_RETURNED`、`RETURNED` 或 `RETURN_CANCELLED` | 完成退药退款或取消退药 | `pharmacy.return.detail` | 不允许归档 |
+| 退药终态 | `pharmacy-service` | `DispenseRecord.dispenseReturnStatus` | `PARTIAL_RETURNED`、`RETURNED`、`RETURN_CANCELLED` | pass | 当前退药终态 | 无 | `pharmacy.return.detail` | 保存退药或取消快照 |
+| 正式病历缺失 | `medical-record-service` | `MedicalRecord.status` 或记录是否存在 | `MISSING`、`DRAFT`、`AI_DRAFT` | blocking | `CONFIRMED` | 医生确认并保存正式病历 | `medical-record.editor` | 不允许归档 |
+| 正式病历确认 | `medical-record-service` | `MedicalRecord.status` | `CONFIRMED`、`ARCHIVED_READONLY`、`SUPPLEMENTED` | pass | 归档前接受 `CONFIRMED`；归档后为 `ARCHIVED_READONLY` 或 `SUPPLEMENTED` | 无 | `medical-record.detail` | 归档后修改只能走补充记录 |
+| 病案检查 | `medical-record-service` | `CaseArchive.status` | `OPEN`、`CHECKING` | warning | `READY` | 执行完整性检查 | `case-archive.check` | 不直接归档 |
+| 病案阻塞 | `medical-record-service` | `CaseArchive.status` | `BLOCKED` | blocking | `READY` | 处理所有 blocking 资料项 | `case-archive.check` | 不允许归档 |
+| 病案就绪 | `medical-record-service` | `CaseArchive.status` | `READY` | pass | `ARCHIVED` | 确认 warning 后归档 | `case-archive.archive` | 归档动作生成快照 |
+| 病案归档 | `medical-record-service` | `CaseArchive.status` | `ARCHIVED`、`SUPPLEMENTED` | pass | 当前终态 | 无 | `case-archive.detail` | 只能追加补充，不覆盖归档快照 |
+| 退款处理中 | `billing-service` | `RefundRecord.status` | `APPLIED`、`CONFIRMED`、`PROCESSING`、`FAILED` | blocking | `SUCCEEDED`、`REJECTED` 或人工关闭 | 等待退款成功、驳回或重试 | `billing.refund.detail` | 不允许归档，除非管理员人工关闭并写入补充说明 |
+| 退款终态 | `billing-service` | `RefundRecord.status` | `SUCCEEDED`、`REJECTED` | pass | 当前终态 | 无 | `billing.refund.detail` | 成功或驳回快照进入病案 |
+| 处置执行 | `treatment-service` | `TreatmentExecutionTask.status` | `IN_PROGRESS`、`CANCEL_REQUESTED` | blocking | `COMPLETED`、`CANCELLED` 或 `MANUAL_REVIEW_RESOLVED` | 完成处置或等待退款取消 | `treatment.task.detail` | 不允许归档 |
+| 处置人工处理 | `treatment-service` | `TreatmentExecutionTask.status` + `TreatmentManualReviewRecord.allowArchive` | `MANUAL_REVIEW_REQUIRED` | blocking | `MANUAL_REVIEW_RESOLVED` 且 `allowArchive=true` | 完成人工处理闭合 | `treatment.manual-review` | `allowArchive=true` 后可解除 blocking |
+| 处置已完成退款 | `treatment-service` + `billing-service` | `TreatmentExecutionTask.status` + `RefundRecord.status` | `COMPLETED` + `SUCCEEDED` | warning | 财务调整已记录 | 确认财务调整已记录 | `billing.refund.detail` | 作为归档后财务补充，不回滚执行事实 |
+| 医技取消 | `medical-tech-service` | `MedicalTechTask.status` | `CANCELLED` | warning | `CANCELLED` 且退款闭合 | 确认取消原因和退款状态 | `medical-tech.task.detail` | 取消原因、退款结果作为资料项保存 |
+| 医技结果更正 | `medical-tech-service` | `ExaminationResult.status` 或 `LabTestResult.status` | `CORRECTED` 或存在更正版本 | warning | 最新有效版本可读 | 查看最新有效版本 | `medical-tech.result.detail` | 归档后更正只追加 `CaseArchiveSupplement` |
+| Outbox/Inbox | 各服务 | `outbox_event.status` 或 `inbox_event.status` | `DEAD_LETTERED` 且影响当前 visit | blocking | `PROCESSED`、`SKIPPED` 或人工确认不影响归档 | 管理端重放或标记跳过 | `ops.event.dlq` | 未处理前不允许归档；跳过需保留运维审计 |
+| AI | `ai-service` | `AiInteractionRecord.degraded`、`parseStatus`、`ragRefs` | `degraded=true`、`DEGRADED_COMPLETED`、RAG 未命中 | warning | 业务人员人工确认 | 医生确认人工判断 | `ai.record.detail` | AI 降级不阻塞，但需保留人工确认说明 |
+| 通知 | `notification-service` | `NotificationDelivery.status` | 投递失败 | warning | REST 可补拉或通知非事实源 | REST 补拉或忽略通知失败 | `notification.detail` | 通知失败不阻塞，记录失败摘要 |
+
+## Spring AI 集成设计
+
+`ai-service` 使用 Spring AI 管理模型提供商、Prompt、Embedding、VectorStore 和流式输出。`SpringAiConfig` 从配置中心或 `application.yml` 读取 provider、model、base-url、api-key、timeout、temperature、stream-enabled、rag-enabled、mock-profile、embedding-model、vector-store。业务服务只调用 `ai-service` 的 REST 或 Feign API，不使用裸 HTTP Client 调模型。
+
+分诊、辅助诊断、医嘱建议、处方审核、病历生成、检查初步报告、检验初步报告、影像分析和排班建议都通过场景化 `AiScenarioService` 组织。每个场景先加载已发布的 Prompt 模板版本，再按配置执行 RAG 检索，随后调用 Spring AI `ChatClient` 或 `ChatModel`，最后进行结构化输出解析和记录落库。
+
+结构化输出优先使用 Spring AI 的结构化输出能力或项目内 JSON schema 校验。解析失败时保留原始文本、parseStatus 和 degraded 标记，前端展示可读文本并允许人工继续。模型超时、限流或不可用时，`MockChatModelAdapter` 生成可演示的降级结果，业务主流程不被 AI 故障阻断。
+
+RAG 链路由知识文档导入、切分、Embedding、向量索引、检索测试和命中展示组成。`KnowledgeDocument` 保存原始文档，`KnowledgeChunk` 保存片段和元数据，`EmbeddingJob` 负责批处理状态，`VectorIndexMetadata` 记录向量库版本。AI 调用记录保存 knowledgeBaseVersion、chunkRefs、score、promptVersion 和 ragContextSnapshotRef。
+
+流式调用时，`ai-service` 将 Spring AI streaming token 映射为 SSE 事件并持久化 `AiStreamFragment`。模型不支持真实 streaming 时，模拟流式适配器按段拆分完整结果，仍输出相同事件模型。前端 `aiStore` 按 sessionId、aiRecordId 和 sequence 缓存分段，支持取消、重连后补齐最终结果和手动降级继续。
+
+## WebSocket 通知设计
+
+通知统一落在 `notification-service`。业务服务不直接维护 WebSocket session，而是发布 `NotificationEvent` 或业务事件。通知服务根据目标用户、角色、科室或 visitCase 生成 `NotificationRecord`，再向在线会话推送。
+
+通知类型包括候诊叫号、过号、队列变化、支付成功、退款状态变化、检查检验结果完成、处置任务创建、处置完成、AI 高风险审核、处方待支付、发药完成、退药退款、病案可归档、AI 排班草案完成、日结生成完成。payload 只包含跳转所需的业务 id 和摘要，不传递敏感完整病历。
+
+`/ws/notifications` 握手阶段校验 JWT。订阅 topic 包括 `user:{id}`、`role:{role}`、`department:{id}`、`visit:{visitCaseId}`。服务端维护心跳和断线清理。前端断线后用最后收到的 eventId 或 cursor 调用通知补拉接口，避免丢消息。
+
+通知幂等以 source eventId 加目标用户为准。同一事件对同一用户只生成一条有效通知。已读状态按用户维度保存，角色广播通知按接收用户展开 `NotificationDelivery`。
+
+## 前端结构设计
+
+前端部署为独立 Vue 3 应用，开发环境通过 Vite proxy 指向网关，演示或生产环境由 Nginx 托管静态资源并把 `/api`、`/ws` 反向代理到 `api-gateway`。AI SSE 使用 `/api/ai/stream-sessions/{id}/events`，不需要单独 `/sse` 代理。前端不直连任何内部微服务。
+
+路由按角色工作台组织：患者端包含预问诊、挂号、候诊、缴费、处方、取药、电子病历和通知；医生端包含队列、就诊工作台、预问诊摘要、AI 辅助、医嘱确认、处方、病历和病案；医技端包含检查检验任务、AI 初步报告、影像分析叠加展示和结果录入；处置端包含处置待办、接收、执行记录和退款取消提示；药房端包含待发药、发药和退药；收费员端包含费用、退款、发票和日结；管理端包含基础资料、角色权限、Prompt 模板、知识库、AI 排班和质量统计。
+
+Pinia stores 包括 `authStore`、`patientStore`、`preConsultationStore`、`registrationStore`、`visitStore`、`orderStore`、`medicalTechStore`、`treatmentStore`、`prescriptionStore`、`billingStore`、`pharmacyStore`、`medicalRecordStore`、`caseArchiveStore`、`aiStore`、`notificationStore`、`catalogStore`、`scheduleStore`、`permissionStore`。Store 只缓存 UI 状态和读模型，不作为业务事实源。
+
+`aiStore` 维护流式会话、分段内容、citation、partial-json、final、error、cancelled、degraded、lastSequence 和 lastEventId。用户切换页面后可按 sessionId 或 aiRecordId 恢复最终结果。取消操作调用 AI 流式取消接口，不只关闭浏览器连接。
+
+影像分析页面读取图片和 overlay JSON，以 canvas 或前端组件叠加 box、mask、heatmap 和发现文本。医技人员复核后才能把结论写入最终检查报告。
+
+`notificationStore` 维护 WebSocket 连接、心跳、未读数、最近通知、断线状态和补拉游标。收到通知后仅刷新相关读模型，不在前端推断跨服务状态。断线重连后先调用 `/api/notifications/pull` 补齐缺失通知，再恢复 WebSocket 订阅。
+
+收费员工作台使用 `billingStore` 管理收费单、费用明细、支付、退款、发票、补打历史和日结查询。管理端基础资料页面使用 `catalogStore` 管理科室、员工、排班、项目、药品和处方模板；排班建议页面使用 `scheduleStore` 管理 AI 草案、冲突、部分采纳和应用结果；Prompt/RAG 管理页面通过 `aiStore` 或独立 `aiAdminStore` 管理模板版本、知识文档、EmbeddingJob、向量索引和检索测试。
+
+## 错误处理策略
+
+参数错误和业务状态冲突分开处理。参数错误返回 400，权限错误返回 401 或 403，状态版本冲突、重复消费、已支付重复支付、已发药重复发药、排班冲突等返回 409。跨服务不可用返回 503，并在响应中给出可重试、可手动继续或等待事件恢复的建议。
+
+AI 错误分为配置错误、模板错误、RAG 错误、模型超时、模型限流、结构化解析失败、流式连接中断和内容安全失败。可降级场景返回 degraded 结果并记录 `AiInteractionRecord`；不可降级场景返回可解释错误，不创建正式业务对象。
+
+异步事件失败不直接回滚上游本地事务。消费者记录失败原因、重试次数和死信状态。管理端可以查看失败事件并重放。病案归档检查必须把未处理失败事件视为 warning 或 blocking item。
+
+收费错误按费用创建失败、支付失败、退款失败、发票失败和日结失败分类。支付失败不推进下游任务；退款失败不取消已执行状态；日结失败不影响原始支付和退款事实。日结锁定后的退款和发票补打必须归属发生日或生成调整项，禁止静默改写已锁定汇总。
+
+## 并发设计
+
+服务内使用数据库唯一约束、乐观锁版本号和状态条件更新控制并发。号源扣减、叫号当前票、支付状态推进、医技任务接收、处置任务接收、处方确认、发药确认、发票号生成、日结生成和排班应用都必须具备唯一约束或状态条件更新。
+
+跨服务并发通过事件版本和幂等键控制。相同业务对象的重复事件不会重复创建任务、通知、费用或读模型。前端收到 409 后重新拉取 `VisitOverview` 或对应详情，不自行合并状态。
+
+WebSocket 会话是运行时状态，不作为业务事实。SSE 流式输出按 sequence 排序，前端发现缺号时请求片段补拉、最终结果或重新连接，不拼接未知片段。
+
+排班应用以医生、科室、日期、时段建立唯一约束。AI 草案应用前必须重新校验冲突，避免草案生成后人工新增排班导致重复号源。
+
+## 微服务工程蓝图与部署设计
+
+### Docker Compose 服务清单
+
+本地联调最小服务包括：`mysql`、`redis`、`rabbitmq` 或教学版 outbox-poller、`minio` 或本地文件服务、可选向量库、`auth-service`、`catalog-service`、`patient-service`、`registration-service`、`outpatient-service`、`medical-tech-service`、`treatment-service`、`prescription-service`、`billing-service`、`pharmacy-service`、`medical-record-service`、`ai-service`、`notification-service`、`api-gateway`、`frontend-nginx`。
+
+本地开发端口建议：前端 Vite `5173`，网关 `8080`，auth `8101`，catalog `8102`，patient `8103`，registration `8104`，outpatient `8105`，medical-tech `8106`，treatment `8107`，prescription `8108`，billing `8109`，pharmacy `8110`，medical-record `8111`，ai `8112`，notification `8113`。
+
+### 服务发现与配置策略
+
+教学实现默认不引入注册中心，采用 Docker Compose 服务名 + Spring Cloud Gateway 静态 routes + Feign/base-url 静态配置。`api-gateway` 使用 `http://auth-service:8101`、`http://catalog-service:8102` 等 Compose 服务名路由；本地单服务调试可通过环境变量覆盖为 `http://host.docker.internal:810x` 或 `http://localhost:810x`。Nacos、Eureka 或 Consul 作为可选扩展，不是默认必需组件。
+
+每个服务在 `application.yml` 中声明 `spring.application.name`、`server.port`、`spring.datasource.url`、服务间 `services.{name}.base-url`、JWT 公钥、`SERVICE_TOKEN_SECRET`、service token TTL、消息模式和 actuator 暴露范围。健康检查路径统一为 `/actuator/health`，Docker Compose `depends_on` 只保证启动顺序，不代表业务就绪；网关和前端需要容忍下游短暂不可用。
+
+### profile 与环境变量
+
+每个服务至少支持 `dev`、`demo`、`mock-ai`、`prod-like` profile。通用环境变量包括 `SERVER_PORT`、`SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD`、`JWT_PUBLIC_KEY`、`JWT_PRIVATE_KEY` 或公钥地址、`SERVICE_TOKEN_SECRET`、`MESSAGE_MODE`、`RABBITMQ_HOST`、`REDIS_HOST`、`MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE`。
+
+`ai-service` 额外配置 `SPRING_AI_PROVIDER`、`SPRING_AI_MODEL`、`SPRING_AI_BASE_URL`、`SPRING_AI_API_KEY`、`SPRING_AI_EMBEDDING_MODEL`、`AI_STREAM_ENABLED`、`AI_RAG_ENABLED`、`AI_MOCK_PROFILE`、`VECTOR_STORE_TYPE`。没有真实模型时使用 `mock-ai` profile，但业务服务调用边界仍然是 Spring AI 场景接口。
+
+### 数据库与初始化
+
+每个服务使用独立 schema，例如 `his_auth`、`his_catalog`、`his_patient`、`his_registration`、`his_outpatient`、`his_medical_tech`、`his_treatment`、`his_prescription`、`his_billing`、`his_pharmacy`、`his_medical_record`、`his_ai`、`his_notification`。初始化脚本按 `schema.sql`、`data.sql` 或 Flyway/Liquibase migration 管理，禁止一个服务初始化另一个服务的业务表。
+
+种子数据包括角色权限、科室、医生、排班、药品、检查项目、检验项目、处置项目、处方模板、知识库文档、Prompt 模板版本、演示患者和员工账号。
+
+### 联调工程约定
+
+每个后端服务使用独立 Maven/Gradle 子工程或独立仓库目录，migration 目录固定为 `{service}/src/main/resources/db/migration`。Flyway 文件命名采用 `V{major}_{minor}_{patch}__{service}_{purpose}.sql`，例如 `V1_0_0__billing_schema.sql`、`V1_1_0__billing_seed_demo.sql`；若使用 Liquibase，则根 changelog 位于 `{service}/src/main/resources/db/changelog/db.changelog-master.yaml`。禁止在 `billing-service` 的 migration 中创建 `his_outpatient` 表，也禁止通过 migration 写入其他服务 schema。
+
+服务公共表约定包括 `outbox_event`、`inbox_event`、`idempotency_record` 和可选 `operation_audit`。`outbox_event` 至少包含 `id`、`event_id`、`event_type`、`event_version`、`topic`、`routing_key`、`aggregate_type`、`aggregate_id`、`aggregate_version`、`payload_json`、`headers_json`、`status`、`retry_count`、`next_retry_at`、`published_at`、`created_at`、`updated_at`、`trace_id`。`inbox_event` 至少包含 `id`、`event_id`、`event_type`、`handler_name`、`source_service`、`aggregate_id`、`aggregate_version`、`status`、`retry_count`、`last_error`、`processed_at`、`created_at`、`trace_id`。`idempotency_record` 至少包含 `idempotency_key`、`action`、`business_key`、`request_hash`、`response_snapshot`、`status`、`expires_at` 和唯一约束。
+
+消息命名默认采用 RabbitMQ topic exchange：exchange 为 `{domain}.events`，topic/routing key 为 `{domain}.{aggregate}.{action}.v{version}`，死信 exchange 为 `{domain}.events.dlx`，死信队列为 `{service}.{handler}.dlq`，重试队列为 `{service}.{handler}.retry.{delay}`。例如支付成功 routing key 为 `billing.payment.succeeded.v1`，医技任务完成为 `medical-tech.task.completed.v1`。消费者队列命名为 `{consumer-service}.{event-name}.q`，例如 `treatment-service.billing.payment.succeeded.q`。
+
+教学环境若不启用 RabbitMQ，使用 HTTP poller 模式：每个服务的 outbox publisher 将 `PUBLISHED_PENDING` 事件通过内部 HTTP broker 或直接调用订阅服务的 `/internal/events/{eventType}` 投递，消费者仍写 `inbox_event` 去重。HTTP poller 与 RabbitMQ 的事件信封、幂等键、Inbox 处理、死信表结构保持一致；差异只在传输层。RabbitMQ 模式下 Outbox 发布到 exchange 后状态转 `PUBLISHED`，HTTP poller 模式下所有订阅方返回成功后才转 `PUBLISHED`，部分失败保留 `PARTIAL_FAILED` 并按订阅方重试。
+
+种子数据加载顺序为：`auth-service` 角色权限和演示账号基础；`catalog-service` 科室、员工、医生、药品、检查、检验、处置、处方模板、正式排班；`ai-service` Prompt 模板、知识库文档、Embedding/向量索引或 mock 索引；`patient-service` 演示患者；其余业务服务只加载必要状态枚举、演示空数据或本服务字典。跨服务引用的种子数据只保存上游公开 id 和快照，不直接插入上游表。
+
+最小验收脚本按微服务边界执行：所有服务 `/actuator/health` 为 `UP`；网关 `/doc.html` 可看到各服务 Knife4j 分组；`auth-service` 登录返回 JWT；`catalog-service` 可查询可挂号排班；`patient-service` 可创建预问诊并触发 mock AI 分诊；`registration-service` 可创建挂号、候诊并通过 `/api/registrations/queue/...` 完成叫号/接诊；`billing-service` 支付后发布事件；`medical-tech-service` 和 `treatment-service` 能消费对应支付事实创建任务；`prescription-service` 能消费处方支付事实并发布 `PrescriptionPaidEvent`；`pharmacy-service` 能消费 `PrescriptionPaidEvent` 创建发药记录；`notification-service` WebSocket 能收到候诊、支付或结果通知；`ai-service` 能创建流式会话、补拉片段并返回 final；`medical-record-service` 能执行病案归档检查。失败时优先检查 service token、消息队列、Outbox/Inbox、Prompt 种子和网关 route。
+
+### 网关 routes 与 Feign 配置
+
+网关 routes 使用路径前缀路由：`/api/auth/**` 到 auth，`/api/catalog/**` 到 catalog，`/api/patient/**` 到 patient，`/api/registrations/**` 到 registration，`/api/outpatient/**` 到 outpatient，`/api/medical-tech/**` 到 medical-tech，`/api/treatment/**` 到 treatment，`/api/prescriptions/**` 到 prescription，`/api/billing/**` 到 billing，`/api/pharmacy/**` 到 pharmacy，`/api/medical-records/**` 和 `/api/case-archives/**` 到 medical-record，`/api/ai/**` 到 ai，`/api/notifications/**` 和 `/ws/notifications` 到 notification。
+
+Feign 或 REST client base-url 由配置注入，例如 `services.catalog.base-url`、`services.billing.base-url`、`services.ai.base-url`，本地默认指向 Docker Compose 服务名，单服务调试可覆盖为 `localhost` 端口。服务间调用必须由 Feign 拦截器自动附带 service token、traceId、callerService 和调用 scope；目标服务使用统一 `ServiceTokenVerifier` 校验签名、audience、过期时间和 scope。默认 scope 由调用客户端显式声明，不允许用通配 scope 覆盖所有接口。
+
+### Outbox 默认实现
+
+教学环境默认可使用数据库 Outbox 轮询：业务事务写入 outbox 表，后台任务按 `NEW`、`PUBLISHING`、`PUBLISHED`、`FAILED` 状态投递到消息队列或 HTTP broker；消费者写 inbox 表并处理。若引入 RabbitMQ，Outbox 仍作为本地事务保障，RabbitMQ 只负责传输。
+
+Outbox 状态统一为 `NEW`、`PUBLISHING`、`PUBLISHED`、`PARTIAL_FAILED`、`FAILED`、`DEAD_LETTERED`；Inbox 状态统一为 `RECEIVED`、`PROCESSING`、`PROCESSED`、`RETRYING`、`SKIPPED_OLD_VERSION`、`FAILED`、`DEAD_LETTERED`。管理端可以查询失败事件、查看 payload、按 handler 重放或标记跳过。重放必须保留原 `eventId`，不能生成新业务事实。
+
+### Knife4j 与前端代理
+
+每个服务暴露 `/v3/api-docs` 和 `/doc.html`，网关聚合为 `/doc.html` 或 `/docs/{service}`。Knife4j 分组名必须包含服务名和版本，接口文档标明角色、幂等头、状态机副作用和事件。
+
+Vite 开发代理：`/api`、`/ws` 均代理到 `http://localhost:8080`。Nginx 演示部署把前端静态资源托管在根路径，并反向代理 `/api`、`/ws` 到网关；SSE 连接走 `/api/ai/stream-sessions/{id}/events`，需要关闭代理缓冲并保持长连接超时大于单次 AI 生成上限。
+
+### 启动与健康检查
+
+启动顺序为基础设施、auth、catalog、ai、notification、核心业务服务、gateway、frontend。每个服务提供 `/actuator/health`，网关健康检查聚合下游状态。联调前检查 MySQL schema、消息队列、AI mock profile、Prompt 模板和知识库种子数据是否就绪。
+
+## 设计决策
+
+选择微服务作为实际架构，是因为需求明确要求服务边界、数据归属、服务间协作、JWT 传播、API 文档和微服务部署。若继续以模块化单体为主，会无法表达跨服务一致性、通知、AI 能力隔离和部署拓扑。
+
+选择 `ai-service` 统一封装 Spring AI，是为了让业务服务依赖稳定场景契约，而不是依赖模型供应商、裸 HTTP、Prompt 拼接或向量库细节。Spring AI 负责模型、Embedding、VectorStore、Prompt 和 streaming 的技术边界，业务服务只处理 AI 结果是否被人工采纳。
+
+选择 REST/OpenFeign 加事件协作，是为了在教学复杂度内平衡可理解性和微服务一致性。同步接口保证页面即时交互，事件保证支付、医技、处置、药房、通知和病案读模型可以最终一致地推进。
+
+选择 `billing-service` 作为支付和退款唯一事实源，是为了避免处方、药房、处置和医技服务各自制造支付事实造成重复任务或任务缺失。`PrescriptionPaidEvent` 是本轮完整交付固定采用的处方支付派生事件，只能由 `prescription-service` 消费支付事实后产生。
+
+选择 `outpatient-service` 作为检查、检验和处置订单事实源，是因为这些订单来自医生坐诊决策，必须与初诊、诊断、医嘱确认和就诊主索引保持一致。医技和处置服务只拥有执行事实，避免同一医嘱在多个服务中出现事实源竞争。
+
+选择独立 `treatment-service` 和独立处置状态机，是因为处置链路存在支付后执行、退款取消、执行中人工处理和已执行后财务调整等差异，不能简单复用检查/检验任务状态。
+
+选择 SSE 承载 AI 流式输出、WebSocket 承载业务通知，是因为两者状态模型不同。AI 流式是一条请求的连续生成过程，适合 SSE、sequence 和片段补拉；通知是多业务事件主动推送，适合 WebSocket topic 和 REST 补拉。
+
+选择独立影像 AI 分析模型，是因为影像展示需要 overlay、置信度、复核状态和报告引用，不能只作为一段医技报告文本保存。
+
+选择 `catalog-service` 保存 AI 排班草案而不是由 `ai-service` 保存，是因为排班草案需要校验医生、科室、号源和正式排班唯一约束。`ai-service` 只负责生成建议，`catalog-service` 才是目录和排班事实源。
+
+选择 Docker Compose 服务名 + 静态网关 routes + 静态 Feign/base-url 作为默认服务发现策略，是为了降低教学项目落地复杂度，同时保留注册中心作为可选扩展。
+
+## 修订说明（v5）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 处置执行链路缺少独立状态机和任务创建事件契约。 | 补充 `TreatmentOrder`、`TreatmentExecutionTask`、`TreatmentExecutionRecord` 独立状态机，明确支付成功创建处置任务、退款取消、已执行后财务调整、幂等键、补偿动作，并新增 `TreatmentTaskCreatedEvent`、`TreatmentCancelledEvent` 契约。 |
+| AI 流式响应缺少取消、补拉、状态查询和最终结果查询 API。 | 扩展 AI 流式 API，覆盖 `GET /api/ai/stream-sessions/{id}/events`、取消、状态、片段补拉和最终结果查询，明确 SSE 事件类型、sequence、Last-Event-ID、终态和幂等语义。 |
+| 处方支付事件来源逻辑不一致。 | 明确支付事实只能由 `billing-service` 的 `PaymentSucceededEvent` 产生；`PrescriptionPaidEvent` 仅作为 `prescription-service` 消费支付事实后的派生事件；`pharmacy-service` 推荐只消费派生事件，禁止双源触发，并用 `prescriptionId + paymentRecordId` 防重复建单。 |
+| 多数必做功能 API 停留在类别说明。 | 扩充分领域 API 表，补齐基础资料、员工账号协作、处方模板、检查/检验任务、AI 初步报告、影像 AI 分析复核、处置执行、正式病历、Prompt、RAG、通知、AI 排班、发票日结等接口的字段、响应、角色、幂等和事件副作用。 |
+| Prompt 模板工程和 RAG 缺少管理端操作契约与处理状态机。 | 新增 Prompt 与 RAG 状态机，补充模板发布、回滚、知识文档导入、EmbeddingJob 查询/重试、向量索引启停和检索测试 API，明确 Spring AI Embedding 与 VectorStore 边界。 |
+| WebSocket 通知缺少 REST 补拉和已读接口。 | 新增通知 REST API，覆盖通知列表、断线补拉、单条已读、批量已读和未读数查询，并说明游标、广播展开、已读幂等和权限校验。 |
+| 微服务部署蓝图缺少服务发现/注册策略。 | 明确默认采用 Docker Compose 服务名 + Spring Cloud Gateway 静态 routes + Feign/base-url 静态配置，注册中心作为可选扩展，并补充 application.yml、健康检查和本地联调约束。 |
+| 费用/发票/日结缺少日结锁定后业务约束。 | 补充日结锁定前后规则、跨日退款归属、发票补打/作废限制、差异调整和 `SettlementRecord` 锁定/重算/作废状态。 |
+| 管理端基础资料与权限协作边界有歧义。 | 明确员工资料由 `catalog-service` 拥有、账号权限由 `auth-service` 拥有，管理端按顺序调用并处理失败补偿；补充员工停用、排班影响、token 刷新和权限缓存失效规则。 |
+
+## 修订说明（v6）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 患者注册、患者资料和预问诊会话 API 缺失，主流程入口仍不能直接编码。 | 新增 `patient-service` 患者资料与预问诊 API，覆盖注册、资料查询/修改、会话创建、消息追加、非流式/流式分诊、结果查询、绑定挂号/就诊、医生端授权摘要读取，并明确状态枚举、权限、幂等、AI 记录关联和降级语义。 |
+| 事件目录、状态机和关键事件表不一致，部分跨服务协作缺少可实现事件契约。 | 扩展关键事件表，补齐挂号创建/支付/取消、候诊变化、收费单创建、退款申请、医技任务创建、AI 流式完成、排班应用、日结生成/锁定等事件，并说明内部本地事件与跨服务事件的边界。 |
+| 管理端基础资料接口仍偏创建/发布，缺少完整维护和查询契约。 | 新增 `catalog-service` 管理端与服务间查询矩阵，覆盖科室、员工/医生、正式排班、药品、检查项目、检验项目、处置项目、处方模板的列表、详情、创建、编辑、启停、版本/快照和服务间校验接口类别。 |
+| 费用、发票和日结缺少查询类 API，收费员工作台难以落地。 | 新增 `billing-service` 收费员工作台查询 API，覆盖收费单列表/详情/明细、支付记录、退款记录、发票列表/详情/打印历史、日结列表/详情/明细/导出记录，并明确筛选、分页、权限范围和锁定后展示规则。 |
+| AI 场景的非流式业务接口与流式接口边界不够清晰。 | 新增 AI 场景入口矩阵，逐场景明确前端优先入口、业务服务编排入口、`ai-service` 场景入口、是否支持非流式/流式以及最终由哪个业务确认接口落库，并规定前端不得绕过业务 BFF 推进业务状态。 |
+| 本地联调蓝图缺少数据库迁移与消息主题的最小工程约定。 | 新增联调工程约定，明确每服务 migration 目录和命名、公共 Outbox/Inbox/幂等表字段、RabbitMQ exchange/topic/DLQ 命名、HTTP poller 与 RabbitMQ 差异、种子数据加载顺序和最小健康检查/验收脚本。 |
+
+## 修订说明（v7）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 异步事件目录仍包含未落地事件，且与关键事件表/状态机不一致。 | 删除跨服务目录中的 `TreatmentOrderConfirmedEvent`，统一处置确认为 `MedicalOrderConfirmedEvent(orderType=TREATMENT)`；补齐 `VisitCaseCreatedEvent`、`PermissionChangedEvent`、退药事件、日结调整/导出事件，并让事件目录、状态机发布事件和关键事件表保持一致。 |
+| 挂号支付后的就诊主索引创建路径不够闭合。 | 明确唯一推荐路径为 `PaymentSucceededEvent(REGISTRATION)` 到 `RegistrationPaidEvent`，再由 `outpatient-service` 创建 `VisitCase` 并发布 `VisitCaseCreatedEvent`；新增按 `registrationId` 查询和补偿创建接口，规定医生叫号/接诊在缺少 `visitCaseId` 时返回 `EVENT_PENDING` 或走补偿创建。 |
+| AI 流式会话创建返回的 SSE 路径与网关/代理配置不匹配。 | 固定 SSE URL 为网关相对路径 `/api/ai/stream-sessions/{id}/events`，创建接口返回该路径和可选 `streamAccessToken`；删除 `/sse` 代理要求，补充 Vite/Nginx 只代理 `/api`、`/ws`，SSE 走 `/api/ai` 并关闭代理缓冲。 |
+| 退药/药房退款流程缺少可编码接口与事件契约。 | 补充 `PharmacyReturnRecord` 职责、`DispenseRecord` 退药状态流转、退药申请/确认/取消 API、可退条件、幂等键、与 `billing-service` 退款协作方式，并新增 `PharmacyReturnRequestedEvent`、`PharmacyReturnCompletedEvent`。 |
+| 收费差异调整和日结导出实体被流程引用但缺少领域/API 定义。 | 补充 `SettlementAdjustment`、`SettlementExportRecord` 职责和状态语义，新增调整创建/确认、导出生成/下载 API，并补充 `SettlementAdjustmentConfirmedEvent`、`SettlementExportedEvent` 及锁定/作废约束。 |
+| 部分 AI 场景入口矩阵引用的业务接口未在最小 API 契约中定义。 | 在门诊 API 表中新增 `POST /api/outpatient/visits/{visitCaseId}/ai-diagnosis` 和 `POST /api/outpatient/visits/{visitCaseId}/ai-order-suggestions`，明确非流式/流式返回、RAG 开关、`aiRecordId`、风险通知、降级和医生确认接口引用方式。 |
+| 服务间鉴权策略给出多个备选但缺少默认实现选择。 | 明确默认采用短期内部 JWT service token 和共享 `SERVICE_TOKEN_SECRET`，mTLS 仅作为增强选项；补齐 Feign 拦截器携带字段、claims、scope 命名、TTL、traceId 传播、开发配置和鉴权失败错误码。 |
+
+## 修订说明（v8）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 候诊队列写接口位于 outpatient API 下，事实源边界不清。 | 将叫号、过号、重叫、接诊、结束动作收敛到 `registration-service` 的 `/api/registrations/queue/...`；保留 outpatient 入口时仅作为 BFF，必须透传幂等键并通过 service token 调用 registration，由 registration 写 `QueueTicket` 和发布 `QueueChangedEvent`。 |
+| 状态机动作缺少最小 API，异常分支不能直接编码。 | 补齐队列、挂号退号、医技开始/草稿/取消、处置开始/取消/人工处理、处方撤回/退款、药房配药/备药/未发药取消等动作 API，明确前置状态、幂等、事件副作用和错误码。 |
+| 退款处理闭环不足，退款成功事件触发点不清。 | 补充退款详情、确认、模拟处理成功、驳回、失败重试 API，规定 `RefundSucceededEvent` 只能由 `billing-service` 在退款成功事务中发布，并明确 demo 自动处理与各业务可退条件。 |
+| 处方支付主路径和裁剪路径并存。 | 固定本轮完整交付路径为 `PaymentSucceededEvent(PRESCRIPTION) -> prescription-service -> PrescriptionPaidEvent -> pharmacy-service`，药房不直接消费处方支付事实建单，裁剪方案不纳入默认实现和验收。 |
+| 病案归档缺少边界状态到 blocking/warning/pass 的统一映射。 | 新增归档边界状态映射表，覆盖退款、处置人工处理、退药、医技取消/更正、Outbox/Inbox 死信、AI 降级、通知失败等状态及 actionHint、jumpRef、归档后补充规则。 |
+| 处置人工处理闭合缺少领域结果和操作契约。 | 新增 `TreatmentManualReviewRecord` 抽象、`TreatmentManualReviewResolvedEvent` 事件和 `/api/treatment/tasks/{taskId}/manual-review/resolve` 接口，记录处理结论、财务调整引用、是否允许归档、操作者、原因和版本。 |
+| 医技任务状态与 API 前置条件不一致。 | 固定医技最小状态流为 `PENDING -> ACCEPTED -> IN_PROGRESS -> RESULT_DRAFT -> COMPLETED`，允许从 `IN_PROGRESS` 直接完成但不允许从 `ACCEPTED` 直接完成，并补齐开始执行、保存草稿、取消接口。 |
+
+## 修订说明（v9）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 医技 AI 初步报告复核缺少独立 API 与状态流转契约。 | 新增 `AiPreliminaryReport` 复核状态和 `ADOPT/MODIFY/REJECT` 动作语义，补充 `GET /api/medical-tech/ai-preliminary-reports/{reportId}`、`POST /api/medical-tech/ai-preliminary-reports/{reportId}/review`、`POST /api/medical-tech/tasks/{taskId}/result-drafts/from-ai-report`，明确 `editedText`、`reason`、`version`、`adoptedResultDraftId`、复核人、复核时间、幂等与结果草稿副作用。 |
+| 医技任务取消缺少跨服务事件契约。 | 新增 `MedicalTechTaskCancelledEvent`，写入事件目录、关键事件表、医技任务状态机和取消 API，明确由 `medical-tech-service` 发布，`outpatient-service`、`medical-record-service`、`notification-service` 消费，并规定 payload、退款取消语义和已开始任务不可回滚。 |
+| 处置执行记录更正缺少事件或接口契约。 | 新增 `TreatmentExecutionCorrection` 抽象、`POST /api/treatment/execution-records/{recordId}/corrections` 接口、`TreatmentExecutionRecordCorrectedEvent` 事件和状态机副作用，明确新旧记录版本、材料更正、原因、操作者、门诊读模型刷新和病案补充规则。 |
+| Outbox/Inbox 死信缺少可落地运维 API。 | 新增“运维与事件可靠性 API”，覆盖 outbox、inbox、dead-letter 查询、重放和跳过接口，明确 `eventId`、`eventType`、`sourceService`、`handlerName`、`businessId`、`visitCaseId`、`status`、`retryCount`、`lastError`、`payloadView`、`operationAudit`、权限、脱敏、重放幂等和归档影响。 |
+| `SettlementRecord` 导出状态与导出后仍可作废规则冲突。 | 将导出从 `SettlementRecord` 主状态中彻底拆出，主状态保留 `DRAFT/GENERATED/DIFFERENCE_PENDING/CONFIRMED/LOCKED/RECALCULATED/VOIDED`；导出只通过 `SettlementExportRecord`、`exportCount`、`lastExportedAt` 和导出查询体现，重复导出和导出后作废均保留审计。 |
+| 病案归档边界映射未覆盖所有核心资料项。 | 扩展归档边界状态矩阵，增加 `requiredStatus`，覆盖挂号/候诊、检查订单、检验订单、处方、发药、正式病历、`CaseArchive` 自身及组合状态，并保留退款、处置、医技、Outbox/Inbox、AI 和通知异常态的 blocking/warning/pass、actionHint、jumpRef 与归档后补充规则。 |
+
+## 修订说明（v10）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 事件契约约束与关键事件表不一致。 | 将异步事件明确分为全系统跨服务事件、医嘱链路最小依赖事件和 `Local...Event` 本地事件；修正事件契约尾部说明，要求状态机、Saga 和 API 副作用新增跨服务事件时同步补齐 producer、consumer、topic、payload、幂等键、失败处理和读模型副作用。 |
+| `TreatmentManualReviewResolvedEvent` 发布规则不唯一。 | 固定处置人工处理闭合接口必须发布 `TreatmentManualReviewResolvedEvent`，服务内读模型只能使用 `LocalTreatmentManualReviewReadModelUpdatedEvent`；补充 `allowArchive=false`、`financialAdjustmentRef` 缺失、财务调整引用不可读和结论版本变更的生产与消费规则。 |
+| 处方退药后的处方状态口径不闭合。 | 将处方主状态保持 `DISPENSED`，退药通过 `dispenseReturnStatus=NONE/RETURN_REQUESTED/PARTIAL_RETURNED/RETURNED/RETURN_CANCELLED` 表达；同步更新 `DispenseRecord`、`PrescriptionDispenseStatus`、状态机、`PharmacyReturnCompletedEvent` payload、处方/发药详情 DTO 和病案归档映射。 |
+| 多个核心业务资源缺少详情或列表查询 API。 | 新增核心查询 API 矩阵，并在 API 表补齐处方、处方 AI 审核、药房发药/退药、正式病历、病案资料、医技任务/结果/影像、处置任务/执行记录/人工处理等列表和详情查询契约，明确调用角色、筛选字段、DTO 定位、权限范围和只读规则。 |
+| 医嘱订单缺少列表、详情、取消和退款入口。 | 新增 `GET /api/outpatient/orders`、`GET /api/outpatient/orders/{id}`、`POST /api/outpatient/orders/{id}/cancel`、`POST /api/outpatient/orders/{id}/refund-requests`，响应包含 `orderType`、支付/任务/结果/退款引用、当前状态、版本和可执行动作。 |
+| 患者注册/登录职责边界仍有歧义。 | 明确患者注册默认由 `patient-service` 编排、`auth-service` 唯一签发 token；补充事务边界、失败补偿、幂等业务键、账号绑定重试 API、手机号/身份证/账号冲突错误码和 accessToken 透传链路。 |
+| 日结差异调整归属和汇总规则语义冲突。 | 为 `SettlementAdjustment` 明确 `sourceSettlementId`、`effectiveSettlementId`、`businessDate`、`adjustmentApplyMode`，规定锁定前回写、锁定后进入下一未锁定日结、仅审计模式和已汇总调整作废的反向冲销规则，并同步事件 payload 与 DTO 语义。 |
+| `medical-record-service` 对跨服务资料读取依赖不够明确。 | 新增病案归档资料来源策略表，逐项说明事实源服务、推荐读取方式、服务间 API、读模型事件、最大滞后、读取失败 blocking/warning 规则和重试策略；正式归档对 blocking 资料实时校验，warning 资料允许读模型并记录风险。 |
+| AI 场景接口引用 `/api/ai/scenes/*` 但缺少最小契约。 | 新增 `POST /api/ai/scenes/{scene}/invoke` 非流式统一入口，定义 scene、业务对象、输入引用、RAG、Prompt 版本、幂等键、scope、返回 `aiRecordId`、`parsedResult`、`rawTextRef`、`ragRefs`、`degraded`、`riskLevel` 和 `parseStatus`，并限制普通前端绕过业务服务。 |
+| 影像附件上传/读取缺少接口。 | 新增影像附件上传、任务影像列表、影像详情、原图/缩略图/overlay 内容读取接口，明确示例图片来源、存储引用、缩略图、访问权限、overlay 坐标系和归档快照引用。 |
+
+## 修订说明（v11）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 门诊就诊与诊断详情 API 被病案归档依赖，但最小 API 契约未补齐。 | 在核心查询矩阵和门诊 API 表中补充 `GET /api/outpatient/visits/{visitCaseId}`、`GET /api/outpatient/visits/{visitCaseId}/overview`、`GET /api/outpatient/visits/{visitCaseId}/diagnoses`、`GET /api/outpatient/diagnoses/{diagnosisId}`，明确 visit 阶段、患者/医生/科室快照、初诊引用、当前有效诊断、授权范围、归档只读、可执行动作、版本和错误码，并同步病案归档资料来源策略。 |
+| AI 调用记录详情接口被归档和审计引用，但 API 契约只覆盖流式会话与场景调用。 | 新增 `GET /api/ai/records` 和 `GET /api/ai/records/{aiRecordId}`，详情 DTO 覆盖 scene、业务对象、Prompt 版本、模型配置快照、RAG 引用、解析状态、风险、降级、流式会话、final 引用、人工确认、脱敏 rawTextRef、耗时和错误摘要，并说明患者、医生、管理员和服务间读取权限。 |
+| AI 排班草案缺少查询、取消和生成进度恢复契约。 | 补充 AI 排班草案列表、详情、明细和取消接口，返回生成状态、aiRecordId、streamSessionId、草案版本、冲突汇总、可采纳条目、已应用 scheduleIds、失败原因、管理员备注和只读规则；在 AI 医生排班流程中新增页面刷新、流式中断、降级和稍后继续编辑的恢复策略。 |
+| Prompt 模板与知识库管理 API 不足以支撑管理、查询、启停和版本说明。 | 扩展 AI 流式、Prompt 与 RAG API 表，新增 Prompt 模板列表、编辑、版本查询、禁用，知识文档列表、详情、chunk 查询、禁用，以及向量索引查询接口，明确分页筛选、版本状态、启停副作用、权限、失败和替代版本语义。 |
+| 部分状态口径在归档映射中仍与状态机枚举不一致。 | 将病案归档边界状态映射改为 `资料项 + 状态来源 + 状态字段 + currentStatus`，分别使用 `Registration.status`、`QueueTicket.status`、`DispenseRecord.status`、`DispenseRecord.dispenseReturnStatus`、`MedicalRecord.status` 等真实字段；新增 `MedicalRecordStatus` 状态定位，移除 `CONFIRMED/SAVED` 等混合口径。 |
+
+## 修订说明（v12）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 跨服务事件目录、状态机、API 副作用和关键事件表仍不一致。 | 新增并补齐 `ChargeBillCancelledEvent`、`RefundRejectedEvent`、`PrescriptionWithdrawnEvent`、`PrescriptionRefundCompletedEvent`、`DispenseCancelledEvent` 的目录、状态机、API 和关键事件表契约；将诊断、处方和处置读模型刷新改为 `Local...Event`；明确 AI 高风险统一由 `ai-service` 发布 `AiHighRiskDetectedEvent`。 |
+| 挂号收费单创建同时存在同步返回和事件创建两种默认路径。 | 固定挂号费用默认由 `registration-service` 同步调用 `billing-service` 创建并返回 `chargeBillId`；`RegistrationCreatedEvent` 不再由 `billing-service` 消费建挂号费用；补充 `WAIT_PAY_BILL_PENDING`、后台补偿和支付入口可用条件。 |
+| 状态枚举、归档映射和 API 返回状态不闭合。 | 新增“唯一状态枚举表”，明确 `Registration.status + QueueTicket.status` 的归档组合条件、`DispenseRecord.status` 与 `dispenseReturnStatus` 的分工、`PharmacyReturnRecord.status` 到 `RETURN_CANCELLED` 的映射，以及 `MedicalRecord` 归档后进入 `ARCHIVED_READONLY`。 |
+| 处方撤回、未发药退款和药房取消缺少跨服务事件闭环。 | 补充处方未支付撤回、未支付收费单取消、已支付未发药退款、药房未发药取消、处方退款完成的 producer、consumer、状态流转、幂等键、API 副作用和病案归档影响。 |
+| AI 排班草案流式生成与草案持久化顺序不明确。 | 明确 `catalog-service` 先创建 `ScheduleSuggestionDraft(GENERATING)`，再以 `draftId` 创建 AI 流式会话；规定 `AiStreamCompletedEvent` 或非流式 final 幂等解析为明细、重复 final 去重、取消、降级、解析失败和重试状态。 |
+| 影像 AI 分析非流式与流式接口契约不一致。 | 补充影像分析双模式返回：非流式返回 finding 与 overlay，流式返回 `analysisId/sessionId/sseUrl`；规定 overlay 只在 final 中产生并由 `medical-tech-service` 写入 `ImageAiAnalysisRecord`，同时定义 overlay schema、解析失败降级和复核前置状态。 |
+| 管理端基础资料接口缺少关键资源最小 DTO。 | 新增 `catalog-service` 关键资源最小 DTO 表，覆盖科室、员工/医生、排班、药品、检查项目、检验项目、处置项目和处方模板的创建/编辑、列表、详情、启停、版本快照与服务间快照查询字段。 |
+| 网关鉴权到下游授权失败传播与前端处理契约不足。 | 扩展统一响应错误结构、鉴权错误码优先级、permissionsVersion 过期刷新、角色切换旧 token 处理、服务间鉴权错误边界，以及 Axios 拦截器和 Vue Router 守卫状态机。 |
+
+## 修订说明（v13）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| AI 排班流式生成的行为契约与 API 响应字段不一致。 | 修正 `POST /api/catalog/schedule-suggestions` 的双模式响应：流式返回 `draftId`、`status/generationStatus`、`aiRecordId`、`streamSessionId`、`sseUrl`、可选 `streamAccessToken`、`draftVersion`、`readonly` 和 `availableActions`；非流式固定 `streamSessionId=null` 并返回完成、降级可编辑或生成失败可编辑状态，同时说明前端直接连 SSE 和通过详情接口恢复的时机。 |
+| 患者预问诊分诊流式接口复用了 `sessionId` 字段，AI 流式会话与预问诊会话标识容易混淆。 | 将分诊流式响应拆分为 `preConsultationSessionId` 与 `aiStreamSessionId`，补充 `aiRecordId`、`sseUrl`、可选 `streamAccessToken`、`streamStatusUrl` 和 `finalResultUrl`；固定默认实现为 `patient-service` 返回 `ai-service` 创建的流式会话信息，不提供 patient-service 代理 SSE。 |
+| 挂号退号从申请到最终取消的闭环仍不够可编码。 | 补充退号 Saga 默认路径：未支付本地取消并取消未支付收费单；已支付由 `RefundSucceededEvent(REGISTRATION)` 推进 `Registration/QueueTicket=CANCELLED` 后发布 `RegistrationCancelledEvent` 和 `QueueChangedEvent`；同步扩展退号 API 响应、查询字段、状态机、关键事件表以及退款驳回、退款失败、已接诊人工处理错误码和状态。 |
+| `ScheduleSuggestionAppliedEvent` 消费方包含 `medical-record-service`，但缺少业务理由和读模型用途。 | 从 `ScheduleSuggestionAppliedEvent` consumers 中移除 `medical-record-service`，保留 `registration-service` 与 `notification-service`，并说明病案归档不依赖排班草案应用事件。 |
+
+## 修订说明（v14）
+
+| 审查意见 | 修改措施 |
+|---------|---------|
+| 未支付退号的收费单取消仍存在同步命令和事件消费两条默认路径。 | 固定未支付退号唯一默认路径：`registration-service` 先同步调用 `billing-service` 取消未支付收费单，成功后再提交挂号取消并发布 `RegistrationCancelledEvent`；明确 `billing-service` 不消费该事件执行取消写入，同步修改退号 API 响应、状态机幂等键、失败补偿、`RegistrationCancelledEvent` consumers 和 `ChargeBillCancelledEvent` 触发点。 |
+| AI 流式会话由业务服务创建但前端直连 `ai-service`，授权与所有权校验不够可编码。 | 将 `streamAccessToken` 改为所有流式创建响应必返字段，定义 token claims、只读 scope、过期时间、ownerAccountId、scene 和业务对象绑定；补充 `AiStreamSession` 授权字段、SSE/片段/状态/final 查询校验规则，并同步预问诊、门诊 AI、影像分析和排班流式 API。 |
+| 退号人工处理分支缺少闭合接口和最终状态规则。 | 新增 `RegistrationCancelManualReview` 抽象、人工处理闭合接口、结论枚举语义、财务引用、恢复候诊/就诊状态、`MANUAL_REVIEW_REQUIRED -> CANCELLED/PAID/QUEUED/VISITING/COMPLETED` 转移规则，以及病案归档 blocking/warning 映射。 |
+| 日结调整领域字段与 API 契约不一致，锁定后差异调整难以实现。 | 统一 `SettlementAdjustment` 创建请求、确认响应、事件 payload、日结详情和导出字段口径，补齐 `sourceSettlementId`、`businessDate`、`adjustmentApplyMode`、`effectiveSettlementId`、`includedInSummary`、`targetSettlementStatus`、`nextAction` 和冲销字段。 |
+| 影像 AI 分析的流式 completion 绑定依赖模糊的场景归属业务服务。 | 为 `AiStreamCompletedEvent` 增加按场景消费者矩阵，明确 `IMAGE_ANALYSIS` 由 `medical-tech-service` 消费；要求 payload 含 `analysisId` 或可唯一反查，补充写回幂等键、重复 completion、记录缺失重试/死信、overlay 解析失败状态和通知副作用。 |

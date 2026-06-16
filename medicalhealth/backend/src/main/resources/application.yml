@@ -1,0 +1,46 @@
+spring:
+  application:
+    name: cloudclinic-backend
+  profiles:
+    active: dev
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+
+server:
+  port: 8080
+
+knife4j:
+  enable: true
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
+cloudclinic:
+  jwt:
+    secret: "dev-cloudclinic-jwt-secret-key-with-at-least-256-bits-for-hmac"
+    issuer: cloudclinic
+    expire-minutes: 120
+  cors:
+    allowed-origins:
+      - "http://localhost:5173"
+    allowed-methods:
+      - GET
+      - POST
+      - PUT
+      - PATCH
+      - DELETE
+      - OPTIONS
+    allowed-headers:
+      - "*"
+    allow-credentials: true
+    max-age: 3600
+  ai:
+    mock-enabled: true
+    base-url: ""
+    api-key: ""
+    timeout-seconds: 30
