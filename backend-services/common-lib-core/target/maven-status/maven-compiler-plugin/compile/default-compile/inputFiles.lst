@@ -1,0 +1,9 @@
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/api/ErrorCode.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/api/ErrorDetail.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/api/PageRequest.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/api/PageResult.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/api/Result.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/config/JacksonConfig.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/config/OpenApiConfig.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/exception/BusinessException.java
+/root/work/backend-services/common-lib-core/src/main/java/com/neusoft/cloudclinic/common/exception/GlobalExceptionHandler.java

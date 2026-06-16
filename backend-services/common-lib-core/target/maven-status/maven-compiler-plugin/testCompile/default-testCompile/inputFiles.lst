@@ -1,0 +1,9 @@
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/ErrorCodeTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/ErrorDetailTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/PageRequestTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/PageResultTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/ResultTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/config/JacksonConfigTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/config/OpenApiConfigTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/exception/BusinessExceptionTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/exception/GlobalExceptionHandlerTest.java
