@@ -17,6 +17,13 @@
 - 拒绝错误 audience。
 - JWT filter 对内部路径、health/doc 路径跳过，对外部业务路径不跳过。
 
+新增 `OutpatientServiceApplicationTest` 覆盖：
+
+- Spring Boot 上下文可在 H2 MySQL mode 下完成 Flyway migration 与 JPA validate。
+- `OutpatientOutboxEventPublisher` 可装配。
+- common-lib `OutboxEventRepository` 可装配。
+- `OutpatientServiceApplication` 的 JPA repository 扫描覆盖 outpatient 与 common repository 包。
+
 ## 命令
 
 ```bash
@@ -24,3 +31,5 @@ mvn -pl outpatient-service -am test -DskipITs
 ```
 
 结果：通过。
+
+- `outpatient-service`：10 tests，0 failures，0 errors，0 skipped。
