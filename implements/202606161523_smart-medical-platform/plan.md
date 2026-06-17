@@ -268,3 +268,10 @@
 事件：已写入 `ChargeBillCreatedEvent`、`PaymentSucceededEvent` Outbox 占位；支付/退款事实源仍归属 billing-service，退款、发票、日结完整状态机保留到 R19。
 测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v9.md` 记录 `mvn -pl billing-service -am test -DskipITs` 与后端 `mvn test -DskipITs` 均通过。
 选择理由：收费支付是挂号、医技、处置、处方和药房状态推进的事实来源，R9 完成后下一轮入口为 `R10 NEW notification-service 骨架 + WebSocket通知基础`。
+
+## R10 PASSED notification-service 骨架 + WebSocket通知基础
+
+结果：`notification-service` 已作为 Maven 子模块接入，完成通知落表、已读、游标补拉、topic 分发、内部 `NotificationRequestedEvent` 等价入口、Servlet WebSocket `/ws/notifications`、Flyway schema/seed、Knife4j、health、service-token guard 与 WebSocket JWT 握手认证。已落地 `POST /api/internal/notifications/events/notification-requested`、`GET /api/notifications`、`GET /api/notifications/pull`、`PATCH /api/notifications/read` 和 `/ws/notifications`。
+实时通道：`/ws/notifications` 继续经 R5 `api-gateway` 代理到 `notification-service:8113`；握手支持 query `access_token`、`Authorization: Bearer` 和 `Sec-WebSocket-Protocol: bearer.{token}`。`PermissionChangedEvent` 仍走 `/ws/session-control`，不写通知表；AI 高风险通知后续由 `ai-service` 派生通知请求。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v10.md` 记录 `mvn -pl notification-service -am test -DskipITs` 与后端 `mvn test -DskipITs` 均通过。
+选择理由：P0 验收要求 `/ws/notifications` 与 `/ws/session-control` 两条通道可用；R10 完成后下一轮入口为 `R11 NEW outpatient-service 骨架 + VisitCase基础 + 初诊 + 诊断`。
