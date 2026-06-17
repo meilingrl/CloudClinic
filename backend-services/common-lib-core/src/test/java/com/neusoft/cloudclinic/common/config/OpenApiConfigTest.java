@@ -31,4 +31,10 @@ class OpenApiConfigTest {
         OpenAPI openAPI = config.cloudClinicOpenAPI();
         assertThat(openAPI.getInfo().getDescription()).isEqualTo("智慧云脑诊疗平台 API 文档");
     }
+
+    @Test
+    @DisplayName("cloudClinicOpenAPI 仅返回 OpenAPI model 类型")
+    void returnsOpenApiModel() {
+        assertThat(new OpenApiConfig().cloudClinicOpenAPI()).isInstanceOf(OpenAPI.class);
+    }
 }

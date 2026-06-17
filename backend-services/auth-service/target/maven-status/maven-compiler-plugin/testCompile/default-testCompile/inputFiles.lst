@@ -1,4 +1,5 @@
 /root/work/backend-services/auth-service/src/test/java/com/neusoft/cloudclinic/auth/AuthServiceApplicationTest.java
+/root/work/backend-services/auth-service/src/test/java/com/neusoft/cloudclinic/auth/CommonLibCoreMvcAutoConfigurationIntegrationTest.java
 /root/work/backend-services/auth-service/src/test/java/com/neusoft/cloudclinic/auth/application/AuthApplicationServiceTest.java
 /root/work/backend-services/auth-service/src/test/java/com/neusoft/cloudclinic/auth/application/ServiceTokenGuardTest.java
 /root/work/backend-services/auth-service/src/test/java/com/neusoft/cloudclinic/auth/config/AuthSecurityConfigTest.java

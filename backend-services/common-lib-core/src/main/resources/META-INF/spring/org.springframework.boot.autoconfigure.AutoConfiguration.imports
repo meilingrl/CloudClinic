@@ -1,1 +1,5 @@
+com.neusoft.cloudclinic.common.config.JacksonConfig
+com.neusoft.cloudclinic.common.config.OpenApiConfig
+com.neusoft.cloudclinic.common.exception.CommonMvcExceptionAutoConfiguration
 com.neusoft.cloudclinic.common.security.SecurityAutoConfiguration
+com.neusoft.cloudclinic.common.security.SecurityMvcSupportAutoConfiguration

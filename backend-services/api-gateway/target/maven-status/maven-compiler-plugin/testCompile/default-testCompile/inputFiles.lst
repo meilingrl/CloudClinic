@@ -1,0 +1,16 @@
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/ActuatorExposureTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/ApiGatewayDependencyIsolationTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/NotificationWebSocketAuthTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/RouteConfigurationTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/SseStreamAccessTokenBypassTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/TraceIdLocalEndpointIntegrationTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/auth/GatewayJwtVerifierTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/auth/GatewayTokenExtractorTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/config/CorsConfigTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/filter/GatewayAuthenticationFilterTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/filter/TraceIdWebFilterTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/openapi/DocHtmlControllerTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/openapi/OpenApiAggregationControllerTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/ws/SessionControlHandshakeAuthenticatorTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/ws/SessionControlSessionRegistryTest.java
+/root/work/backend-services/api-gateway/src/test/java/com/neusoft/cloudclinic/gateway/ws/SessionControlWebSocketTest.java

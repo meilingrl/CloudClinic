@@ -7,6 +7,7 @@ com/neusoft/cloudclinic/auth/domain/UserAccountTest.class
 com/neusoft/cloudclinic/auth/config/AuthSecurityConfigTest.class
 com/neusoft/cloudclinic/auth/controller/AuthControllerTest$CurrentUserResolverConfig.class
 com/neusoft/cloudclinic/auth/controller/AuthControllerTest.class
+com/neusoft/cloudclinic/auth/CommonLibCoreMvcAutoConfigurationIntegrationTest.class
 com/neusoft/cloudclinic/auth/application/ServiceTokenGuardTest.class
 com/neusoft/cloudclinic/auth/domain/RefreshTokenTest.class
 com/neusoft/cloudclinic/auth/application/AuthApplicationServiceTest$1.class

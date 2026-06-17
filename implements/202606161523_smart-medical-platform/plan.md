@@ -33,14 +33,10 @@
 
 ---
 
-## R4 NEW auth-service 骨架 + 认证授权
+## R4 PASSED auth-service 骨架 + 认证授权
 
-任务：创建auth-service（8101），实现账号、登录、JWT签发、角色切换、权限点、权限版本、员工绑定、PermissionChangedEvent、Outbox/Inbox基础表、health、Knife4j。含POST /api/auth/login、switch-role、refresh、logout、GET /me、/permissions。
-预期文件路径：`backend-services/auth-service/`
-
-选择理由：auth-service是所有服务鉴权依赖的上游，必须尽早完成。依赖R2的security包。
-
-上下文：auth-service不依赖业务服务，其他服务依赖它校验token。多角色切换、PermissionChangedEvent发布、permissionsVersion递增。
+结果：创建了 `backend-services/auth-service/` Maven 模块，完成账号、角色、权限、刷新令牌、JWT 登录/切换角色/refresh/logout/me/permissions、内部 service-token 维护接口、PermissionChangedEvent Outbox、Flyway schema 和演示种子数据。同步修正 common-lib-core 的 JWT `expiresAt` claim、自动配置循环和 Bearer token trim 行为。
+测试：427/427 通过，0 失败（`mvn -pl auth-service -am test`）
 
 ---
 

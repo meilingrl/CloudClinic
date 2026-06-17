@@ -1,10 +1,12 @@
 com/neusoft/cloudclinic/common/api/Result.class
 com/neusoft/cloudclinic/common/api/PageRequest.class
 com/neusoft/cloudclinic/common/security/CurrentUserInfo.class
+com/neusoft/cloudclinic/common/exception/CommonMvcExceptionAutoConfiguration.class
 com/neusoft/cloudclinic/common/security/JwtTokenProvider.class
 com/neusoft/cloudclinic/common/api/PageResult.class
 com/neusoft/cloudclinic/common/api/ErrorDetail.class
 com/neusoft/cloudclinic/common/config/JacksonConfig.class
+com/neusoft/cloudclinic/common/security/SecurityMvcSupportAutoConfiguration.class
 com/neusoft/cloudclinic/common/security/SecurityConstants.class
 com/neusoft/cloudclinic/common/security/CurrentUserHolder.class
 com/neusoft/cloudclinic/common/security/ServiceTokenProperties.class
@@ -12,8 +14,10 @@ com/neusoft/cloudclinic/common/security/CurrentUser.class
 com/neusoft/cloudclinic/common/security/JwtProperties.class
 com/neusoft/cloudclinic/common/config/OpenApiConfig.class
 com/neusoft/cloudclinic/common/exception/BusinessException.class
+com/neusoft/cloudclinic/common/security/CurrentUserWebMvcConfigurerFactoryBean.class
 com/neusoft/cloudclinic/common/security/SecurityAutoConfiguration.class
 com/neusoft/cloudclinic/common/exception/GlobalExceptionHandler.class
 com/neusoft/cloudclinic/common/security/ServiceTokenProvider.class
+com/neusoft/cloudclinic/common/security/CurrentUserWebMvcConfigurerFactoryBean$CurrentUserWebMvcConfigurerInvocationHandler.class
 com/neusoft/cloudclinic/common/api/ErrorCode.class
 com/neusoft/cloudclinic/common/security/CurrentUserArgumentResolver.class

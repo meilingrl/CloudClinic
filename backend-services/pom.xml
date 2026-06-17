@@ -22,6 +22,7 @@
         <module>common-lib-core</module>
         <module>common-lib</module>
         <module>auth-service</module>
+        <module>api-gateway</module>
     </modules>
 
     <properties>
@@ -30,6 +31,8 @@
         <spring-ai.version>1.1.8</spring-ai.version>
         <knife4j.version>4.5.0</knife4j.version>
         <jjwt.version>0.12.6</jjwt.version>
+        <swagger-core.version>2.2.38</swagger-core.version>
+        <swagger-ui.version>5.32.2</swagger-ui.version>
     </properties>
 
     <dependencyManagement>
@@ -69,6 +72,11 @@
                 <artifactId>jjwt-jackson</artifactId>
                 <version>${jjwt.version}</version>
                 <scope>runtime</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.swagger.core.v3</groupId>
+                <artifactId>swagger-models-jakarta</artifactId>
+                <version>${swagger-core.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

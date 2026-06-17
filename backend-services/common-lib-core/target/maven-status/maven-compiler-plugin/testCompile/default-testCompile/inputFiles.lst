@@ -1,3 +1,4 @@
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/DependencyIsolationTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/ErrorCodeTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/ErrorDetailTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/api/PageRequestTest.java
@@ -6,10 +7,12 @@
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/config/JacksonConfigTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/config/OpenApiConfigTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/exception/BusinessExceptionTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/exception/CommonMvcExceptionAutoConfigurationTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/exception/GlobalExceptionHandlerTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/CurrentUserArgumentResolverTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/CurrentUserHolderTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/CurrentUserInfoTest.java
+/root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/CurrentUserWebMvcConfigurerFactoryBeanTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/JwtTokenProviderTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/SecurityAutoConfigurationTest.java
 /root/work/backend-services/common-lib-core/src/test/java/com/neusoft/cloudclinic/common/security/SecurityConstantsTest.java
