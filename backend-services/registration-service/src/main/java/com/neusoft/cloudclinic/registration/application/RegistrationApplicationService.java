@@ -1,0 +1,291 @@
+package com.neusoft.cloudclinic.registration.application;
+
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.registration.domain.QueueTicket;
+import com.neusoft.cloudclinic.registration.domain.QueueTicketStatus;
+import com.neusoft.cloudclinic.registration.domain.Registration;
+import com.neusoft.cloudclinic.registration.domain.RegistrationPaymentStatus;
+import com.neusoft.cloudclinic.registration.domain.RegistrationStatus;
+import com.neusoft.cloudclinic.registration.dto.ApplyPaymentSucceededRequest;
+import com.neusoft.cloudclinic.registration.dto.CancelRegistrationRequest;
+import com.neusoft.cloudclinic.registration.dto.CreateChargeBillCommand;
+import com.neusoft.cloudclinic.registration.dto.CreateRegistrationRequest;
+import com.neusoft.cloudclinic.registration.dto.QueueTicketResponse;
+import com.neusoft.cloudclinic.registration.dto.RegistrationResponse;
+import com.neusoft.cloudclinic.registration.infrastructure.billing.BillingServiceClient;
+import com.neusoft.cloudclinic.registration.infrastructure.patient.PatientServiceClient;
+import com.neusoft.cloudclinic.registration.repository.QueueTicketRepository;
+import com.neusoft.cloudclinic.registration.repository.RegistrationRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class RegistrationApplicationService {
+
+    private final RegistrationRepository registrationRepository;
+    private final QueueTicketRepository queueTicketRepository;
+    private final BillingServiceClient billingServiceClient;
+    private final PatientServiceClient patientServiceClient;
+    private final RegistrationOutboxEventPublisher outboxEventPublisher;
+
+    public RegistrationApplicationService(RegistrationRepository registrationRepository,
+            QueueTicketRepository queueTicketRepository, BillingServiceClient billingServiceClient,
+            PatientServiceClient patientServiceClient, RegistrationOutboxEventPublisher outboxEventPublisher) {
+        this.registrationRepository = registrationRepository;
+        this.queueTicketRepository = queueTicketRepository;
+        this.billingServiceClient = billingServiceClient;
+        this.patientServiceClient = patientServiceClient;
+        this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    @Transactional
+    public RegistrationResponse create(CurrentUserInfo currentUser, CreateRegistrationRequest request) {
+        Long patientId = requirePatientId(currentUser);
+        Registration registration = new Registration();
+        registration.setRegistrationNo("REG" + UUID.randomUUID().toString().replace("-", "").substring(0, 20));
+        registration.setPatientId(patientId);
+        registration.setPreConsultationSessionId(request.preConsultationSessionId());
+        registration.setScheduleId(request.scheduleId());
+        registration.setDepartmentId(request.departmentId());
+        registration.setDepartmentName(request.departmentName());
+        registration.setDoctorProfileId(request.doctorProfileId());
+        registration.setDoctorStaffId(request.doctorStaffId());
+        registration.setDoctorName(request.doctorName());
+        registration.setDoctorTitle(request.doctorTitle());
+        registration.setAppointmentDate(request.appointmentDate());
+        registration.setTimeSlot(request.timeSlot());
+        registration.setRegistrationFee(request.registrationFee());
+        registration.setStatus(RegistrationStatus.WAIT_PAY_BILL_PENDING);
+        registration.setPaymentStatus(RegistrationPaymentStatus.UNPAID);
+        registrationRepository.save(registration);
+        publishRegistrationCreated(registration);
+
+        var bill = billingServiceClient.createRegistrationBill(new CreateChargeBillCommand("REGISTRATION",
+                registration.getId(), patientId, registration.getRegistrationFee(), "挂号费",
+                "registration:" + registration.getId()), null);
+        if (bill.chargeBillId() != null) {
+            registration.setChargeBillId(bill.chargeBillId());
+            registration.setStatus(RegistrationStatus.WAITING_PAYMENT);
+        }
+        patientServiceClient.bindPreConsultationToRegistration(registration.getPreConsultationSessionId(),
+                registration.getId(), null);
+        return toRegistrationResponse(registration);
+    }
+
+    @Transactional(readOnly = true)
+    public List<RegistrationResponse> listMine(CurrentUserInfo currentUser) {
+        return registrationRepository.findByPatientIdOrderByCreatedAtDesc(requirePatientId(currentUser))
+                .stream().map(this::toRegistrationResponse).toList();
+    }
+
+    @Transactional
+    public RegistrationResponse cancel(CurrentUserInfo currentUser, Long registrationId, CancelRegistrationRequest request) {
+        Registration registration = requireOwnedRegistration(requirePatientId(currentUser), registrationId);
+        if (registration.getStatus() == RegistrationStatus.CANCELLED || registration.getStatus() == RegistrationStatus.COMPLETED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        registration.setStatus(RegistrationStatus.CANCELLED);
+        registration.setPaymentStatus(registration.getPaymentStatus() == RegistrationPaymentStatus.PAID
+                ? RegistrationPaymentStatus.REFUNDING : RegistrationPaymentStatus.CANCELLED);
+        registration.setCancelReason(request == null ? null : request.reason());
+        registration.setCancelledAt(LocalDateTime.now());
+        queueTicketRepository.findByRegistrationId(registrationId).ifPresent(ticket -> {
+            ticket.setStatus(QueueTicketStatus.CANCELLED);
+            publishQueueChanged(ticket, "QUEUE_CANCELLED");
+        });
+        publishRegistrationCancelled(registration);
+        return toRegistrationResponse(registration);
+    }
+
+    @Transactional
+    public RegistrationResponse applyPaymentSucceeded(ApplyPaymentSucceededRequest request) {
+        Registration registration = registrationRepository.findById(request.registrationId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (registration.getStatus() == RegistrationStatus.CANCELLED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        if (registration.getQueueTicketId() == null) {
+            QueueTicket ticket = new QueueTicket();
+            ticket.setRegistrationId(registration.getId());
+            ticket.setPatientId(registration.getPatientId());
+            ticket.setDepartmentId(registration.getDepartmentId());
+            ticket.setDoctorProfileId(registration.getDoctorProfileId());
+            ticket.setAppointmentDate(registration.getAppointmentDate());
+            ticket.setQueueNo((int) queueTicketRepository.countByDoctorProfileIdAndAppointmentDate(
+                    registration.getDoctorProfileId(), registration.getAppointmentDate()) + 1);
+            ticket.setStatus(QueueTicketStatus.WAITING);
+            queueTicketRepository.save(ticket);
+            registration.setQueueTicketId(ticket.getId());
+            publishQueueChanged(ticket, "QUEUE_CREATED");
+        }
+        if (request.chargeBillId() != null) {
+            registration.setChargeBillId(request.chargeBillId());
+        }
+        registration.setPaymentStatus(RegistrationPaymentStatus.PAID);
+        registration.setStatus(RegistrationStatus.WAITING);
+        publishRegistrationPaid(registration, request.paymentRecordId());
+        return toRegistrationResponse(registration);
+    }
+
+    @Transactional(readOnly = true)
+    public List<QueueTicketResponse> listQueue(Long doctorProfileId, LocalDate appointmentDate) {
+        return queueTicketRepository.findByDoctorProfileIdAndAppointmentDateOrderByQueueNoAsc(
+                        doctorProfileId, appointmentDate == null ? LocalDate.now() : appointmentDate)
+                .stream().map(this::toQueueTicketResponse).toList();
+    }
+
+    @Transactional
+    public QueueTicketResponse callNext(Long doctorProfileId, LocalDate appointmentDate) {
+        QueueTicket ticket = queueTicketRepository.findByDoctorProfileIdAndAppointmentDateAndStatusOrderByQueueNoAsc(
+                        doctorProfileId, appointmentDate == null ? LocalDate.now() : appointmentDate,
+                        QueueTicketStatus.WAITING)
+                .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return callTicket(ticket);
+    }
+
+    @Transactional
+    public QueueTicketResponse call(Long ticketId) {
+        QueueTicket ticket = queueTicketRepository.findById(ticketId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return callTicket(ticket);
+    }
+
+    @Transactional
+    public QueueTicketResponse skip(Long ticketId) {
+        QueueTicket ticket = requireTicket(ticketId);
+        if (ticket.getStatus() != QueueTicketStatus.CALLED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        ticket.setStatus(QueueTicketStatus.SKIPPED);
+        registrationRepository.findById(ticket.getRegistrationId()).ifPresent(reg -> reg.setStatus(RegistrationStatus.SKIPPED));
+        publishQueueChanged(ticket, "QUEUE_SKIPPED");
+        return toQueueTicketResponse(ticket);
+    }
+
+    @Transactional
+    public QueueTicketResponse recall(Long ticketId) {
+        QueueTicket ticket = requireTicket(ticketId);
+        if (ticket.getStatus() != QueueTicketStatus.SKIPPED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        return callTicket(ticket);
+    }
+
+    @Transactional
+    public QueueTicketResponse accept(Long ticketId) {
+        QueueTicket ticket = requireTicket(ticketId);
+        if (ticket.getStatus() != QueueTicketStatus.CALLED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        ticket.setStatus(QueueTicketStatus.IN_CONSULTATION);
+        ticket.setAcceptedAt(LocalDateTime.now());
+        registrationRepository.findById(ticket.getRegistrationId())
+                .ifPresent(reg -> reg.setStatus(RegistrationStatus.IN_CONSULTATION));
+        publishQueueChanged(ticket, "QUEUE_ACCEPTED");
+        return toQueueTicketResponse(ticket);
+    }
+
+    @Transactional
+    public QueueTicketResponse complete(Long ticketId) {
+        QueueTicket ticket = requireTicket(ticketId);
+        if (ticket.getStatus() != QueueTicketStatus.IN_CONSULTATION) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        ticket.setStatus(QueueTicketStatus.DONE);
+        ticket.setFinishedAt(LocalDateTime.now());
+        registrationRepository.findById(ticket.getRegistrationId())
+                .ifPresent(reg -> reg.setStatus(RegistrationStatus.COMPLETED));
+        publishQueueChanged(ticket, "QUEUE_DONE");
+        return toQueueTicketResponse(ticket);
+    }
+
+    private QueueTicketResponse callTicket(QueueTicket ticket) {
+        if (ticket.getStatus() != QueueTicketStatus.WAITING && ticket.getStatus() != QueueTicketStatus.SKIPPED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        ticket.setStatus(QueueTicketStatus.CALLED);
+        ticket.setCalledAt(LocalDateTime.now());
+        registrationRepository.findById(ticket.getRegistrationId()).ifPresent(reg -> reg.setStatus(RegistrationStatus.CALLED));
+        publishQueueChanged(ticket, "QUEUE_CALLED");
+        return toQueueTicketResponse(ticket);
+    }
+
+    private QueueTicket requireTicket(Long ticketId) {
+        return queueTicketRepository.findById(ticketId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private Registration requireOwnedRegistration(Long patientId, Long registrationId) {
+        Registration registration = registrationRepository.findById(registrationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (!patientId.equals(registration.getPatientId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return registration;
+    }
+
+    private Long requirePatientId(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return currentUser.getPatientId();
+    }
+
+    private RegistrationResponse toRegistrationResponse(Registration registration) {
+        return new RegistrationResponse(registration.getId(), registration.getRegistrationNo(), registration.getPatientId(),
+                registration.getPreConsultationSessionId(), registration.getScheduleId(), registration.getDepartmentId(),
+                registration.getDepartmentName(), registration.getDoctorProfileId(), registration.getDoctorStaffId(),
+                registration.getDoctorName(), registration.getDoctorTitle(), registration.getAppointmentDate(),
+                registration.getTimeSlot(), registration.getRegistrationFee(), registration.getStatus(),
+                registration.getPaymentStatus(), registration.getChargeBillId(), registration.getQueueTicketId(),
+                registration.getVersion());
+    }
+
+    private QueueTicketResponse toQueueTicketResponse(QueueTicket ticket) {
+        return new QueueTicketResponse(ticket.getId(), ticket.getRegistrationId(), ticket.getPatientId(),
+                ticket.getDepartmentId(), ticket.getDoctorProfileId(), ticket.getAppointmentDate(),
+                ticket.getQueueNo(), ticket.getStatus(), ticket.getVersion());
+    }
+
+    private void publishRegistrationCreated(Registration registration) {
+        outboxEventPublisher.publish("RegistrationCreatedEvent", "Registration", registration.getId(),
+                registration.getVersion(), "registration.created.v1", basePayload(registration));
+    }
+
+    private void publishRegistrationPaid(Registration registration, String paymentRecordId) {
+        Map<String, Object> payload = basePayload(registration);
+        payload.put("paymentRecordId", paymentRecordId);
+        outboxEventPublisher.publish("RegistrationPaidEvent", "Registration", registration.getId(),
+                registration.getVersion(), "registration.paid.v1", payload);
+    }
+
+    private void publishRegistrationCancelled(Registration registration) {
+        outboxEventPublisher.publish("RegistrationCancelledEvent", "Registration", registration.getId(),
+                registration.getVersion(), "registration.cancelled.v1", basePayload(registration));
+    }
+
+    private void publishQueueChanged(QueueTicket ticket, String reason) {
+        outboxEventPublisher.publish("QueueChangedEvent", "QueueTicket", ticket.getId(), ticket.getVersion(),
+                "registration.queue.changed.v1", Map.of("queueTicketId", ticket.getId(),
+                        "registrationId", ticket.getRegistrationId(), "status", ticket.getStatus().name(),
+                        "reason", reason));
+    }
+
+    private Map<String, Object> basePayload(Registration registration) {
+        return new java.util.LinkedHashMap<>(Map.of(
+                "registrationId", registration.getId(),
+                "registrationNo", registration.getRegistrationNo(),
+                "patientId", registration.getPatientId(),
+                "doctorProfileId", registration.getDoctorProfileId(),
+                "departmentId", registration.getDepartmentId(),
+                "status", registration.getStatus().name(),
+                "paymentStatus", registration.getPaymentStatus().name()));
+    }
+}

@@ -1,0 +1,34 @@
+package com.neusoft.cloudclinic.registration.controller;
+
+import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.registration.application.RegistrationApplicationService;
+import com.neusoft.cloudclinic.registration.dto.ApplyPaymentSucceededRequest;
+import com.neusoft.cloudclinic.registration.dto.RegistrationResponse;
+import com.neusoft.cloudclinic.registration.security.ServiceTokenGuard;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/internal/registration")
+public class InternalRegistrationController {
+
+    private final RegistrationApplicationService registrationApplicationService;
+    private final ServiceTokenGuard serviceTokenGuard;
+
+    public InternalRegistrationController(RegistrationApplicationService registrationApplicationService,
+            ServiceTokenGuard serviceTokenGuard) {
+        this.registrationApplicationService = registrationApplicationService;
+        this.serviceTokenGuard = serviceTokenGuard;
+    }
+
+    @PostMapping("/payments/succeeded")
+    public Result<RegistrationResponse> applyPaymentSucceeded(@RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody ApplyPaymentSucceededRequest request) {
+        serviceTokenGuard.requireScope(authorization, "registration.payment.apply");
+        return Result.success(registrationApplicationService.applyPaymentSucceeded(request));
+    }
+}

@@ -1,0 +1,146 @@
+package com.neusoft.cloudclinic.registration.application;
+
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.registration.domain.QueueTicket;
+import com.neusoft.cloudclinic.registration.domain.QueueTicketStatus;
+import com.neusoft.cloudclinic.registration.domain.Registration;
+import com.neusoft.cloudclinic.registration.domain.RegistrationPaymentStatus;
+import com.neusoft.cloudclinic.registration.domain.RegistrationStatus;
+import com.neusoft.cloudclinic.registration.dto.ApplyPaymentSucceededRequest;
+import com.neusoft.cloudclinic.registration.dto.CreateChargeBillResult;
+import com.neusoft.cloudclinic.registration.dto.CreateRegistrationRequest;
+import com.neusoft.cloudclinic.registration.infrastructure.billing.BillingServiceClient;
+import com.neusoft.cloudclinic.registration.infrastructure.patient.PatientServiceClient;
+import com.neusoft.cloudclinic.registration.repository.QueueTicketRepository;
+import com.neusoft.cloudclinic.registration.repository.RegistrationRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class RegistrationApplicationServiceTest {
+
+    private final RegistrationRepository registrationRepository = mock(RegistrationRepository.class);
+    private final QueueTicketRepository queueTicketRepository = mock(QueueTicketRepository.class);
+    private final BillingServiceClient billingServiceClient = mock(BillingServiceClient.class);
+    private final PatientServiceClient patientServiceClient = mock(PatientServiceClient.class);
+    private final RegistrationOutboxEventPublisher outboxEventPublisher = mock(RegistrationOutboxEventPublisher.class);
+    private final RegistrationApplicationService service = new RegistrationApplicationService(registrationRepository,
+            queueTicketRepository, billingServiceClient, patientServiceClient, outboxEventPublisher);
+
+    @Test
+    void createCreatesBillAndBindsPreConsultation() {
+        when(registrationRepository.save(any(Registration.class))).thenAnswer(invocation -> {
+            Registration registration = invocation.getArgument(0);
+            ReflectionTestUtils.setField(registration, "id", 10L);
+            return registration;
+        });
+        when(billingServiceClient.createRegistrationBill(any(), any()))
+                .thenReturn(new CreateChargeBillResult(99L, "UNPAID", true));
+
+        var response = service.create(patientUser(), createRequest());
+
+        assertThat(response.patientId()).isEqualTo(7L);
+        assertThat(response.status()).isEqualTo(RegistrationStatus.WAITING_PAYMENT);
+        assertThat(response.paymentStatus()).isEqualTo(RegistrationPaymentStatus.UNPAID);
+        assertThat(response.chargeBillId()).isEqualTo(99L);
+        verify(patientServiceClient).bindPreConsultationToRegistration(5L, 10L, null);
+        verify(outboxEventPublisher).publish(eq("RegistrationCreatedEvent"), eq("Registration"), eq(10L),
+                any(), eq("registration.created.v1"), any());
+    }
+
+    @Test
+    void applyPaymentSucceededCreatesWaitingQueueTicket() {
+        Registration registration = paidTargetRegistration();
+        when(registrationRepository.findById(10L)).thenReturn(Optional.of(registration));
+        when(queueTicketRepository.countByDoctorProfileIdAndAppointmentDate(3L, LocalDate.now())).thenReturn(2L);
+        when(queueTicketRepository.save(any(QueueTicket.class))).thenAnswer(invocation -> {
+            QueueTicket ticket = invocation.getArgument(0);
+            ReflectionTestUtils.setField(ticket, "id", 21L);
+            return ticket;
+        });
+
+        var response = service.applyPaymentSucceeded(new ApplyPaymentSucceededRequest(10L, 99L, "PAY-1", "trace"));
+
+        assertThat(response.status()).isEqualTo(RegistrationStatus.WAITING);
+        assertThat(response.paymentStatus()).isEqualTo(RegistrationPaymentStatus.PAID);
+        assertThat(response.queueTicketId()).isEqualTo(21L);
+        verify(outboxEventPublisher).publish(eq("RegistrationPaidEvent"), eq("Registration"), eq(10L),
+                any(), eq("registration.paid.v1"), any());
+    }
+
+    @Test
+    void callNextMovesWaitingTicketToCalled() {
+        QueueTicket ticket = queueTicket(QueueTicketStatus.WAITING);
+        when(queueTicketRepository.findByDoctorProfileIdAndAppointmentDateAndStatusOrderByQueueNoAsc(
+                3L, LocalDate.now(), QueueTicketStatus.WAITING)).thenReturn(List.of(ticket));
+        when(registrationRepository.findById(10L)).thenReturn(Optional.of(paidTargetRegistration()));
+
+        var response = service.callNext(3L, LocalDate.now());
+
+        assertThat(response.status()).isEqualTo(QueueTicketStatus.CALLED);
+        assertThat(ticket.getCalledAt()).isNotNull();
+        verify(outboxEventPublisher).publish(eq("QueueChangedEvent"), eq("QueueTicket"), eq(21L),
+                any(), eq("registration.queue.changed.v1"), any());
+    }
+
+    @Test
+    void skipRejectsTicketThatWasNotCalled() {
+        when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(queueTicket(QueueTicketStatus.WAITING)));
+
+        assertThatThrownBy(() -> service.skip(21L)).isInstanceOf(BusinessException.class);
+    }
+
+    private CurrentUserInfo patientUser() {
+        return new CurrentUserInfo(1L, "PATIENT", Set.of("PATIENT"), 7L, null,
+                null, null, "default", 1, 1);
+    }
+
+    private CreateRegistrationRequest createRequest() {
+        return new CreateRegistrationRequest(5L, 2L, 1L, "全科门诊", 3L, 4L,
+                "王医生", "主任医师", LocalDate.now(), "上午", BigDecimal.valueOf(20));
+    }
+
+    private Registration paidTargetRegistration() {
+        Registration registration = new Registration();
+        ReflectionTestUtils.setField(registration, "id", 10L);
+        registration.setRegistrationNo("REGTEST");
+        registration.setPatientId(7L);
+        registration.setDepartmentId(1L);
+        registration.setDepartmentName("全科门诊");
+        registration.setDoctorProfileId(3L);
+        registration.setDoctorName("王医生");
+        registration.setAppointmentDate(LocalDate.now());
+        registration.setTimeSlot("上午");
+        registration.setRegistrationFee(BigDecimal.valueOf(20));
+        registration.setPaymentStatus(RegistrationPaymentStatus.UNPAID);
+        registration.setStatus(RegistrationStatus.WAITING_PAYMENT);
+        return registration;
+    }
+
+    private QueueTicket queueTicket(QueueTicketStatus status) {
+        QueueTicket ticket = new QueueTicket();
+        ReflectionTestUtils.setField(ticket, "id", 21L);
+        ticket.setRegistrationId(10L);
+        ticket.setPatientId(7L);
+        ticket.setDepartmentId(1L);
+        ticket.setDoctorProfileId(3L);
+        ticket.setAppointmentDate(LocalDate.now());
+        ticket.setQueueNo(1);
+        ticket.setStatus(status);
+        return ticket;
+    }
+}

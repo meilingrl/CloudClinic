@@ -1,0 +1,16 @@
+package com.neusoft.cloudclinic.registration.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties(prefix = "cloudclinic.registration.patient")
+public class PatientClientProperties {
+    private String baseUrl = "http://patient-service:8103";
+
+    public String getBaseUrl() {
+        return baseUrl;
+    }
+
+    public void setBaseUrl(String baseUrl) {
+        this.baseUrl = baseUrl;
+    }
+}
