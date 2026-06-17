@@ -1,0 +1,44 @@
+server:
+  port: 8102
+
+spring:
+  application:
+    name: catalog-service
+  datasource:
+    url: jdbc:mysql://localhost:3306/his_catalog?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:root}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    create-schemas: true
+    schemas: his_catalog
+    default-schema: his_catalog
+  mvc:
+    format:
+      date: iso
+
+cloudclinic:
+  jwt:
+    issuer: cloudclinic
+    signing-secret: ${JWT_SIGNING_SECRET:change-me-change-me-change-me-change-me}
+    access-token-ttl-seconds: 1800
+    refresh-token-ttl-seconds: 604800
+  service-token:
+    issuer: cloudclinic-service
+    secret: ${SERVICE_TOKEN_SECRET:change-me-service-token-secret-32-bytes}
+    ttl-seconds: 300
+    allowed-clock-skew-seconds: 30
+
+services:
+  auth:
+    base-url: ${AUTH_SERVICE_BASE_URL:http://auth-service:8101}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

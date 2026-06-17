@@ -1,0 +1,240 @@
+package com.neusoft.cloudclinic.catalog.application;
+
+import com.neusoft.cloudclinic.catalog.domain.AccountBindingStatus;
+import com.neusoft.cloudclinic.catalog.domain.CatalogStatus;
+import com.neusoft.cloudclinic.catalog.domain.Department;
+import com.neusoft.cloudclinic.catalog.domain.DoctorProfile;
+import com.neusoft.cloudclinic.catalog.domain.StaffProfile;
+import com.neusoft.cloudclinic.catalog.domain.StaffRole;
+import com.neusoft.cloudclinic.catalog.domain.StaffStatus;
+import com.neusoft.cloudclinic.catalog.dto.DisableStaffRequest;
+import com.neusoft.cloudclinic.catalog.dto.DoctorDetailResponse;
+import com.neusoft.cloudclinic.catalog.dto.DoctorRequest;
+import com.neusoft.cloudclinic.catalog.dto.StaffRequest;
+import com.neusoft.cloudclinic.catalog.dto.StaffResponse;
+import com.neusoft.cloudclinic.catalog.infrastructure.auth.AuthServiceClient;
+import com.neusoft.cloudclinic.catalog.infrastructure.auth.dto.BindAccountRolesCommand;
+import com.neusoft.cloudclinic.catalog.infrastructure.auth.dto.DisableAccountCommand;
+import com.neusoft.cloudclinic.catalog.repository.DepartmentRepository;
+import com.neusoft.cloudclinic.catalog.repository.DoctorProfileRepository;
+import com.neusoft.cloudclinic.catalog.repository.StaffProfileRepository;
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.api.PageRequest;
+import com.neusoft.cloudclinic.common.api.PageResult;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+
+@Service
+public class StaffApplicationService {
+
+    private final StaffProfileRepository staffRepository;
+    private final DepartmentRepository departmentRepository;
+    private final DoctorProfileRepository doctorProfileRepository;
+    private final AuthServiceClient authServiceClient;
+
+    public StaffApplicationService(StaffProfileRepository staffRepository,
+            DepartmentRepository departmentRepository,
+            DoctorProfileRepository doctorProfileRepository,
+            AuthServiceClient authServiceClient) {
+        this.staffRepository = staffRepository;
+        this.departmentRepository = departmentRepository;
+        this.doctorProfileRepository = doctorProfileRepository;
+        this.authServiceClient = authServiceClient;
+    }
+
+    public PageResult<StaffResponse> listStaff(StaffRole role, StaffStatus status, Long departmentId,
+            PageRequest pageRequest) {
+        Page<StaffProfile> page = staffRepository.findAll((root, query, cb) -> {
+            var predicates = new java.util.ArrayList<jakarta.persistence.criteria.Predicate>();
+            if (role != null) {
+                predicates.add(cb.equal(root.get("staffRole"), role));
+            }
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            if (departmentId != null) {
+                predicates.add(cb.equal(root.get("departmentId"), departmentId));
+            }
+            return cb.and(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        }, PageSupport.toPageable(pageRequest));
+        return PageResult.of(page.map(CatalogMappingSupport::toStaffResponse).getContent(), page.getTotalElements(),
+                pageRequest == null ? 1 : pageRequest.getPage(), pageRequest == null ? 20 : pageRequest.getSize());
+    }
+
+    public StaffResponse getStaff(Long id) {
+        return CatalogMappingSupport.toStaffResponse(staffRepository.findById(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
+    }
+
+    @Transactional
+    public StaffResponse createStaff(StaffRequest request, CurrentUserInfo operator, String traceId) {
+        if (staffRepository.existsByStaffNo(request.getStaffNo())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "员工编号已存在");
+        }
+        Department department = enabledDepartment(request.getDepartmentId());
+        StaffProfile staff = new StaffProfile();
+        apply(staff, request, department);
+        staff = staffRepository.save(staff);
+        bindAccountIfNeeded(staff, request, null, traceId);
+        return CatalogMappingSupport.toStaffResponse(staff);
+    }
+
+    @Transactional
+    public StaffResponse updateStaff(Long id, StaffRequest request, CurrentUserInfo operator, String traceId) {
+        StaffProfile staff = staffRepository.findById(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        staffRepository.findByStaffNo(request.getStaffNo())
+                .filter(existing -> !existing.getId().equals(id))
+                .ifPresent(existing -> {
+                    throw new BusinessException(ErrorCode.STATE_CONFLICT, "员工编号已存在");
+                });
+        Department department = enabledDepartment(request.getDepartmentId());
+        apply(staff, request, department);
+        bindAccountIfNeeded(staff, request, null, traceId);
+        return CatalogMappingSupport.toStaffResponse(staff);
+    }
+
+    @Transactional
+    public StaffResponse disableStaff(Long id, String reason, CurrentUserInfo operator, String traceId) {
+        StaffProfile staff = staffRepository.findById(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        staff.setStatus(StaffStatus.INACTIVE);
+        if (staff.getAuthAccountId() != null) {
+            try {
+                authServiceClient.disableAccount(staff.getAuthAccountId(), new DisableAccountCommand(reason, staff.getTenant()), traceId);
+                staff.setBindingFailureReason(null);
+            } catch (BusinessException ex) {
+                if (ex.getErrorCode() == ErrorCode.DOWNSTREAM_UNAVAILABLE) {
+                    staff.setAccountBindingStatus(AccountBindingStatus.AUTH_TIMEOUT_RETRYABLE);
+                } else {
+                    staff.setAccountBindingStatus(AccountBindingStatus.PERMISSION_SYNC_FAILED);
+                }
+                staff.setBindingFailureReason(ex.getMessage());
+            }
+        }
+        return CatalogMappingSupport.toStaffResponse(staff);
+    }
+
+    @Transactional
+    public DoctorDetailResponse createDoctor(DoctorRequest request, CurrentUserInfo operator, String traceId) {
+        if (request.getStaffRole() != StaffRole.DOCTOR) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "医生角色必须为DOCTOR");
+        }
+        if (staffRepository.existsByStaffNo(request.getStaffNo())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "员工编号已存在");
+        }
+        Department department = enabledDepartment(request.getDepartmentId());
+        StaffProfile staff = new StaffProfile();
+        apply(staff, request, department);
+        staff = staffRepository.save(staff);
+        DoctorProfile doctor = new DoctorProfile();
+        doctor.setStaffId(staff.getId());
+        doctor.setSpecialty(request.getSpecialty());
+        doctor.setIntroduction(request.getIntroduction());
+        doctor.setRegistrationFee(request.getRegistrationFee());
+        doctor.setConsultationCapacity(request.getConsultationCapacity());
+        doctor.setCanRegister(request.getCanRegister() == null || request.getCanRegister());
+        doctor = doctorProfileRepository.save(doctor);
+        bindAccountIfNeeded(staff, request, doctor.getId(), traceId);
+        return CatalogMappingSupport.toDoctorDetail(doctor, staff, List.of());
+    }
+
+    @Transactional
+    public DoctorDetailResponse updateDoctor(Long doctorProfileId, DoctorRequest request, CurrentUserInfo operator, String traceId) {
+        if (request.getStaffRole() != StaffRole.DOCTOR) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "医生角色必须为DOCTOR");
+        }
+        DoctorProfile doctor = doctorProfileRepository.findById(doctorProfileId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        StaffProfile staff = staffRepository.findById(doctor.getStaffId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        staffRepository.findByStaffNo(request.getStaffNo())
+                .filter(existing -> !existing.getId().equals(staff.getId()))
+                .ifPresent(existing -> {
+                    throw new BusinessException(ErrorCode.STATE_CONFLICT, "员工编号已存在");
+                });
+        apply(staff, request, enabledDepartment(request.getDepartmentId()));
+        doctor.setSpecialty(request.getSpecialty());
+        doctor.setIntroduction(request.getIntroduction());
+        doctor.setRegistrationFee(request.getRegistrationFee());
+        doctor.setConsultationCapacity(request.getConsultationCapacity());
+        doctor.setCanRegister(request.getCanRegister() == null || request.getCanRegister());
+        bindAccountIfNeeded(staff, request, doctorProfileId, traceId);
+        return CatalogMappingSupport.toDoctorDetail(doctor, staff, List.of());
+    }
+
+    private void bindAccountIfNeeded(StaffProfile staff, StaffRequest request, Long profileId, String traceId) {
+        if (request.getAuthAccountId() == null) {
+            return;
+        }
+        if (request.getRoles() == null || request.getRoles().isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "绑定账号时 roles 必填");
+        }
+        if (!StringUtils.hasText(request.getDefaultRole())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "绑定账号时 defaultRole 必填");
+        }
+        if (staffRepository.existsByAuthAccountIdAndIdNot(request.getAuthAccountId(), staff.getId())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "账号已绑定其他员工");
+        }
+        staff.setAuthAccountId(request.getAuthAccountId());
+        staff.setTenant(request.getTenant());
+        flushStaffBinding();
+        bindAccountRoles(staff, request, profileId, traceId);
+    }
+
+    private void flushStaffBinding() {
+        try {
+            staffRepository.flush();
+        } catch (DataIntegrityViolationException ex) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "账号已绑定其他员工");
+        }
+    }
+
+    private void bindAccountRoles(StaffProfile staff, StaffRequest request, Long profileId, String traceId) {
+        try {
+            authServiceClient.bindAccountRoles(request.getAuthAccountId(),
+                    new BindAccountRolesCommand(request.getRoles(), request.getDefaultRole(), staff.getId(),
+                            staff.getDepartmentId(), profileId, request.getTenant()),
+                    traceId);
+            staff.setAccountBindingStatus(AccountBindingStatus.BOUND);
+            staff.setBindingFailureReason(null);
+        } catch (BusinessException ex) {
+            staff.setBindingFailureReason(ex.getMessage());
+            staff.setAccountBindingStatus(ex.getErrorCode() == ErrorCode.DOWNSTREAM_UNAVAILABLE
+                    ? AccountBindingStatus.AUTH_TIMEOUT_RETRYABLE
+                    : AccountBindingStatus.ACCOUNT_BIND_FAILED);
+        }
+        staffRepository.saveAndFlush(staff);
+    }
+
+    private Department enabledDepartment(Long departmentId) {
+        Department department = departmentRepository.findById(departmentId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (department.getStatus() != CatalogStatus.ENABLED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "科室已停用");
+        }
+        return department;
+    }
+
+    private void apply(StaffProfile staff, StaffRequest request, Department department) {
+        staff.setStaffNo(request.getStaffNo());
+        staff.setName(request.getName());
+        staff.setStaffRole(request.getStaffRole());
+        staff.setDepartmentId(department.getId());
+        staff.setDepartmentName(department.getName());
+        staff.setTitle(request.getTitle());
+        staff.setPhone(request.getPhone());
+        staff.setStatus(request.getStatus() == null ? StaffStatus.ACTIVE : request.getStatus());
+        staff.setTenant(request.getTenant());
+        if (staff.getAccountBindingStatus() == null) {
+            staff.setAccountBindingStatus(AccountBindingStatus.UNBOUND);
+        }
+    }
+}

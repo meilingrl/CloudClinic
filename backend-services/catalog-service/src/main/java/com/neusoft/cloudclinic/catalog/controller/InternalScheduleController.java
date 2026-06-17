@@ -1,0 +1,37 @@
+package com.neusoft.cloudclinic.catalog.controller;
+
+import com.neusoft.cloudclinic.catalog.application.ScheduleApplicationService;
+import com.neusoft.cloudclinic.catalog.dto.ReservePreviewRequest;
+import com.neusoft.cloudclinic.catalog.dto.ReservePreviewResponse;
+import com.neusoft.cloudclinic.catalog.security.ServiceTokenGuard;
+import com.neusoft.cloudclinic.common.api.Result;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/internal/catalog/schedules")
+public class InternalScheduleController {
+
+    private final ScheduleApplicationService applicationService;
+    private final ServiceTokenGuard serviceTokenGuard;
+
+    public InternalScheduleController(ScheduleApplicationService applicationService,
+            ServiceTokenGuard serviceTokenGuard) {
+        this.applicationService = applicationService;
+        this.serviceTokenGuard = serviceTokenGuard;
+    }
+
+    @PostMapping("/{id}/reserve-preview")
+    public Result<ReservePreviewResponse> reservePreview(@PathVariable Long id,
+            @RequestBody @Valid ReservePreviewRequest request,
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        serviceTokenGuard.requireScope(authorization, "catalog.schedule.reserve-preview");
+        return Result.success(applicationService.reservePreview(id, request));
+    }
+}

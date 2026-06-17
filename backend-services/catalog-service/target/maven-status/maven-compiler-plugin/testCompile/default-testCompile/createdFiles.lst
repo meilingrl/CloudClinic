@@ -1,0 +1,12 @@
+com/neusoft/cloudclinic/catalog/controller/InternalScheduleControllerTest.class
+com/neusoft/cloudclinic/catalog/db/CatalogSeedDemoTest.class
+com/neusoft/cloudclinic/catalog/config/AuthClientPropertiesTest.class
+com/neusoft/cloudclinic/catalog/CatalogServiceApplicationTest.class
+com/neusoft/cloudclinic/catalog/security/CurrentUserHolderCleanupFilterTest.class
+com/neusoft/cloudclinic/catalog/security/CatalogJwtAuthenticationFilterTest.class
+com/neusoft/cloudclinic/catalog/CatalogModuleDependencyIsolationTest.class
+com/neusoft/cloudclinic/catalog/application/StaffApplicationServiceTest.class
+com/neusoft/cloudclinic/catalog/security/ServiceTokenGuardTest.class
+com/neusoft/cloudclinic/catalog/config/Knife4jConfigTest.class
+com/neusoft/cloudclinic/catalog/infrastructure/auth/AuthServiceClientTest.class
+com/neusoft/cloudclinic/catalog/application/ScheduleApplicationServiceTest.class

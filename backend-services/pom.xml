@@ -22,6 +22,7 @@
         <module>common-lib-core</module>
         <module>common-lib</module>
         <module>auth-service</module>
+        <module>catalog-service</module>
         <module>api-gateway</module>
     </modules>
 

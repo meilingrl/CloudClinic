@@ -40,14 +40,10 @@
 
 ---
 
-## R5 NEW api-gateway 骨架（WebFlux + 路由 + CORS + JWT初校验 + Knife4j聚合）
+## R5 PASSED api-gateway 骨架（WebFlux + 路由 + CORS + JWT初校验 + Knife4j聚合）
 
-任务：创建api-gateway（8080），使用Spring Cloud Gateway Server WebFlux。实现：CORS配置（唯一CORS入口）、JWT初校验filter、路由转发（auth/catalog/patient/registration等）、traceId注入、Knife4j文档聚合、/ws/notifications代理到notification-service、/ws/session-control本地WebSocketHandler。依赖common-lib-core（不含JPA）。
-预期文件路径：`backend-services/api-gateway/`
-
-选择理由：api-gateway是前端统一入口，路由和CORS配置必须在联调前完成。依赖R4 auth-service的JWT签发格式。
-
-上下文：网关只做JWT签名/过期校验和角色路由，不做方法级授权。CORS统一由网关处理。WebFlux不引入spring-boot-starter-web。
+结果：完成 `common-lib-core` WebFlux/Servlet 中立化改造，新增 `api-gateway` WebFlux 网关模块，覆盖静态路由、CORS、traceId、JWT 初校验、SSE 放行、`/ws/notifications` 握手初校验、`/ws/session-control` 本地 WebSocket 通道、OpenAPI 聚合与 `/doc.html` 静态文档入口；补齐 core、auth-service、gateway 的契约测试。
+测试：486/486 通过，0 失败（`mvn -q -pl common-lib-core,auth-service,api-gateway -am test`）
 
 ---
 
@@ -106,14 +102,14 @@
 
 ---
 
-## R11 NEW outpatient-service 骨架 + VisitCase + 初诊 + 诊断
+## R11 NEW outpatient-service 骨架 + VisitCase基础 + 初诊 + 诊断
 
-任务：创建outpatient-service（8105），实现VisitCase创建（消费RegistrationPaidEvent）、初诊记录、诊断记录、AI诊断建议草稿、AI医嘱建议草稿。MedicalOrderConfirmedEvent发布。VisitOverview读模型。
+任务：创建outpatient-service（8105），优先实现第一阶段 VisitCase 基础能力：消费 RegistrationPaidEvent 创建 VisitCase、提供 VisitCase/VisitOverview 基础查询和挂号支付后的就诊主索引。随后在同一服务内实现初诊记录、诊断记录、AI诊断建议草稿、AI医嘱建议草稿和 MedicalOrderConfirmedEvent 发布。
 预期文件路径：`backend-services/outpatient-service/`
 
 选择理由：outpatient-service是门诊医嘱事实源，检查/检验/处置订单归属此服务。依赖R8 registration-service（RegistrationPaidEvent）和R9 billing-service（收费查询）。
 
-上下文：VisitCase是门诊主索引。AI建议不直接发布MedicalOrderConfirmedEvent，医生确认后才发布。
+上下文：VisitCase是门诊主索引，属于第一阶段闭环边界，必须在进入第二阶段医技/处置/处方前完成。AI建议不直接发布MedicalOrderConfirmedEvent，医生确认后才发布。
 
 ---
 
@@ -240,7 +236,7 @@
 
 | 阶段 | 任务 | 核心交付 |
 |---|---|---|
-| 第一阶段 | R1-R10 | 所有服务独立启动、schema、health、Knife4j、WebFlux网关route、service token、Outbox/Inbox基础表；完成认证、患者、预问诊、挂号、收费、候诊、VisitCase、通知基础和两条WebSocket通道 |
-| 第二阶段 | R11-R17 | 完成P0医疗闭环：医技、处置、处方AI审核、药房、AI病历、正式病历和病案归档 |
+| 第一阶段 | R1-R11 | 所有服务独立启动、schema、health、Knife4j、WebFlux网关route、service token、Outbox/Inbox基础表；完成认证、患者、预问诊、挂号、收费、候诊、VisitCase基础、通知基础和两条WebSocket通道 |
+| 第二阶段 | R12-R17 | 完成P0医疗闭环：医技、处置、处方AI审核、药房、AI病历、正式病历和病案归档 |
 | 第三阶段 | R18-R22 | 完成退款、退药、发票、日结、影像AI、医技AI报告、AI排班、Prompt/RAG、ops死信治理和完整前端页面 |
 | 第四阶段 | R23 | 补齐自动化验收、演示脚本、部署文档、数据库设计文档、答辩材料和异常场景截图 |
