@@ -1,0 +1,213 @@
+package com.neusoft.cloudclinic.medicalrecord.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.medicalrecord.domain.ArchiveIssueSeverity;
+import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchive;
+import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchiveStatus;
+import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecord;
+import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraft;
+import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraftStatus;
+import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordStatus;
+import com.neusoft.cloudclinic.medicalrecord.dto.ApplyAiFinalRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveCaseRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveChecklistRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.GenerateMedicalRecordRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordContentRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.SaveMedicalRecordRequest;
+import com.neusoft.cloudclinic.medicalrecord.repository.CaseArchiveRepository;
+import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordDraftRepository;
+import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordRepository;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+class MedicalRecordApplicationServiceTest {
+
+    private final MedicalRecordDraftRepository draftRepository = mock(MedicalRecordDraftRepository.class);
+    private final MedicalRecordRepository recordRepository = mock(MedicalRecordRepository.class);
+    private final CaseArchiveRepository archiveRepository = mock(CaseArchiveRepository.class);
+    private final MedicalRecordOutboxEventPublisher outboxEventPublisher = mock(MedicalRecordOutboxEventPublisher.class);
+    private final MedicalRecordApplicationService service = new MedicalRecordApplicationService(
+            draftRepository, recordRepository, archiveRepository, outboxEventPublisher, new ObjectMapper());
+
+    @Test
+    void generateDraftCreatesOrUpdatesAiMedicalRecordDraft() {
+        when(draftRepository.findTopByVisitCaseIdOrderByIdDesc(80001L)).thenReturn(Optional.empty());
+        when(draftRepository.save(any(MedicalRecordDraft.class))).thenAnswer(invocation -> {
+            MedicalRecordDraft saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 101L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var response = service.generateDraft(generateRequest(false));
+
+        assertThat(response.id()).isEqualTo(101L);
+        assertThat(response.status()).isEqualTo(MedicalRecordDraftStatus.GENERATING);
+        assertThat(response.chiefComplaint()).isEqualTo("咳嗽三天");
+        verify(draftRepository).save(any(MedicalRecordDraft.class));
+    }
+
+    @Test
+    void aiFinalWritesBackDraftButDoesNotCreateConfirmedMedicalRecord() {
+        MedicalRecordDraft draft = draft(101L);
+        when(draftRepository.findById(101L)).thenReturn(Optional.of(draft));
+
+        var response = service.applyAiFinal(new ApplyAiFinalRequest(101L, "ai-final-1", true, false, content("最终诊断")));
+
+        assertThat(response.status()).isEqualTo(MedicalRecordDraftStatus.READY);
+        assertThat(response.finalWrittenAt()).isNotNull();
+        assertThat(response.diagnosis()).isEqualTo("最终诊断");
+        org.mockito.Mockito.verifyNoInteractions(recordRepository);
+    }
+
+    @Test
+    void doctorConfirmsDraftAndSavesFormalMedicalRecord() {
+        MedicalRecordDraft draft = draft(101L);
+        when(draftRepository.findById(101L)).thenReturn(Optional.of(draft));
+        when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
+        when(recordRepository.save(any(MedicalRecord.class))).thenAnswer(invocation -> {
+            MedicalRecord saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 201L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var record = service.saveConfirmed(staffUser(), saveRequest());
+
+        assertThat(record.id()).isEqualTo(201L);
+        assertThat(record.status()).isEqualTo(MedicalRecordStatus.CONFIRMED);
+        assertThat(record.confirmedByStaffId()).isEqualTo(301L);
+        assertThat(draft.getStatus()).isEqualTo(MedicalRecordDraftStatus.CONFIRMED);
+    }
+
+    @Test
+    void compatibleListAndDetailUseSameFormalRecordModel() {
+        MedicalRecord record = record(201L, MedicalRecordStatus.CONFIRMED);
+        when(recordRepository.findByVisitCaseIdOrderByCreatedAtDesc(80001L)).thenReturn(List.of(record));
+        when(recordRepository.findById(201L)).thenReturn(Optional.of(record));
+
+        assertThat(service.list(staffUser(), 80001L)).extracting("id").containsExactly(201L);
+        assertThat(service.detail(201L).visitCaseId()).isEqualTo(80001L);
+    }
+
+    @Test
+    void archiveCheckReturnsBlockingAndWarningIssues() {
+        when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(record(201L, MedicalRecordStatus.CONFIRMED)));
+        when(archiveRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
+        when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> {
+            CaseArchive saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 301L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var checked = service.checkArchive(80001L,
+                new ArchiveChecklistRequest(false, true, false, true, false, true, true, true));
+
+        assertThat(checked.blocking()).extracting("code")
+                .contains("UNPAID", "REFUND_IN_PROGRESS", "RESULT_NOT_COMPLETED", "DISPENSE_NOT_COMPLETED");
+        assertThat(checked.warnings()).extracting("severity").containsOnly(ArchiveIssueSeverity.WARNING);
+    }
+
+    @Test
+    void archiveRejectsWhenBlockingExists() {
+        when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(record(201L, MedicalRecordStatus.CONFIRMED)));
+        when(archiveRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
+        when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertThatThrownBy(() -> service.archive(staffUser(), new ArchiveCaseRequest(80001L,
+                new ArchiveChecklistRequest(false, false, true, true, true, false, false, false))))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void archiveSucceedsWithoutBlockingAndPublishesCaseArchivedEvent() {
+        MedicalRecord record = record(201L, MedicalRecordStatus.CONFIRMED);
+        CaseArchive archive = archive(301L);
+        when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(record));
+        when(archiveRepository.findByVisitCaseId(80001L))
+                .thenReturn(Optional.of(archive))
+                .thenReturn(Optional.of(archive));
+        when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var archived = service.archive(staffUser(), new ArchiveCaseRequest(80001L,
+                new ArchiveChecklistRequest(true, false, true, true, true, false, true, true)));
+
+        assertThat(archived.status()).isEqualTo(CaseArchiveStatus.ARCHIVED);
+        assertThat(record.getStatus()).isEqualTo(MedicalRecordStatus.ARCHIVED);
+        verify(outboxEventPublisher).publish(eq("CaseArchivedEvent"), eq("CaseArchive"), eq(301L),
+                eq(0L), eq("medical-record.case.archived.v1"), anyMap());
+    }
+
+    private GenerateMedicalRecordRequest generateRequest(boolean degraded) {
+        return new GenerateMedicalRecordRequest(80001L, 1001L, 301L, 12L, "ai-1", "stream-1",
+                "visit snapshot", true, degraded, content("上呼吸道感染"));
+    }
+
+    private SaveMedicalRecordRequest saveRequest() {
+        return new SaveMedicalRecordRequest(101L, 80001L, 1001L, 301L, 12L, content("上呼吸道感染"));
+    }
+
+    private MedicalRecordContentRequest content(String diagnosis) {
+        return new MedicalRecordContentRequest("咳嗽三天", "咳嗽伴低热", "无特殊既往史",
+                "咽部充血", "血常规轻度异常", "已完成处方和发药", diagnosis, "按医嘱治疗");
+    }
+
+    private MedicalRecordDraft draft(Long id) {
+        MedicalRecordDraft draft = new MedicalRecordDraft();
+        ReflectionTestUtils.setField(draft, "id", id);
+        ReflectionTestUtils.setField(draft, "version", 0L);
+        draft.setDraftNo("MRD" + id);
+        draft.setVisitCaseId(80001L);
+        draft.setPatientId(1001L);
+        draft.setStatus(MedicalRecordDraftStatus.GENERATING);
+        return draft;
+    }
+
+    private MedicalRecord record(Long id, MedicalRecordStatus status) {
+        MedicalRecord record = new MedicalRecord();
+        ReflectionTestUtils.setField(record, "id", id);
+        ReflectionTestUtils.setField(record, "version", 0L);
+        record.setRecordNo("MR" + id);
+        record.setVisitCaseId(80001L);
+        record.setPatientId(1001L);
+        record.setDoctorStaffId(301L);
+        record.setStatus(status);
+        record.setDiagnosis("上呼吸道感染");
+        return record;
+    }
+
+    private CaseArchive archive(Long id) {
+        CaseArchive archive = new CaseArchive();
+        ReflectionTestUtils.setField(archive, "id", id);
+        ReflectionTestUtils.setField(archive, "version", 0L);
+        archive.setArchiveNo("CA" + id);
+        archive.setVisitCaseId(80001L);
+        archive.setMedicalRecordId(201L);
+        archive.setPatientId(1001L);
+        archive.setDoctorStaffId(301L);
+        archive.setStatus(CaseArchiveStatus.CHECKED);
+        archive.setBlockingJson("[]");
+        archive.setWarningJson("[]");
+        return archive;
+    }
+
+    private CurrentUserInfo staffUser() {
+        return new CurrentUserInfo(2L, "DOCTOR", Set.of("DOCTOR"), null,
+                301L, 12L, 21L, "default", 1L, 1L);
+    }
+}

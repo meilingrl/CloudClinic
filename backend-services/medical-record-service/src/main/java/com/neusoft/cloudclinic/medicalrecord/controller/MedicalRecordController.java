@@ -1,0 +1,71 @@
+package com.neusoft.cloudclinic.medicalrecord.controller;
+
+import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.CurrentUser;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.medicalrecord.application.MedicalRecordApplicationService;
+import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveCaseRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveChecklistRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.CaseArchiveResponse;
+import com.neusoft.cloudclinic.medicalrecord.dto.GenerateMedicalRecordRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordDraftResponse;
+import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordResponse;
+import com.neusoft.cloudclinic.medicalrecord.dto.SaveMedicalRecordRequest;
+import jakarta.validation.Valid;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class MedicalRecordController {
+
+    private final MedicalRecordApplicationService medicalRecordApplicationService;
+
+    public MedicalRecordController(MedicalRecordApplicationService medicalRecordApplicationService) {
+        this.medicalRecordApplicationService = medicalRecordApplicationService;
+    }
+
+    @PostMapping({"/api/medical-records/drafts/generate", "/api/medical-record/generate"})
+    public Result<MedicalRecordDraftResponse> generate(@Valid @RequestBody GenerateMedicalRecordRequest request) {
+        return Result.success(medicalRecordApplicationService.generateDraft(request));
+    }
+
+    @PostMapping({"/api/medical-records", "/api/medical-record/save"})
+    public Result<MedicalRecordResponse> save(@CurrentUser CurrentUserInfo currentUser,
+            @Valid @RequestBody SaveMedicalRecordRequest request) {
+        return Result.success(medicalRecordApplicationService.saveConfirmed(currentUser, request));
+    }
+
+    @GetMapping({"/api/medical-records", "/api/medical-record/list"})
+    public Result<List<MedicalRecordResponse>> list(@CurrentUser CurrentUserInfo currentUser,
+            @RequestParam(required = false) Long visitCaseId) {
+        return Result.success(medicalRecordApplicationService.list(currentUser, visitCaseId));
+    }
+
+    @GetMapping("/api/medical-records/{recordId}")
+    public Result<MedicalRecordResponse> detail(@PathVariable Long recordId) {
+        return Result.success(medicalRecordApplicationService.detail(recordId));
+    }
+
+    @GetMapping("/api/medical-record/detail")
+    public Result<MedicalRecordResponse> detailCompat(@RequestParam("recordId") Long recordId) {
+        return Result.success(medicalRecordApplicationService.detail(recordId));
+    }
+
+    @PostMapping("/api/case-archives/check")
+    public Result<CaseArchiveResponse> check(@RequestParam Long visitCaseId,
+            @RequestBody(required = false) ArchiveChecklistRequest checklist) {
+        return Result.success(medicalRecordApplicationService.checkArchive(visitCaseId, checklist));
+    }
+
+    @PostMapping("/api/case-archives/archive")
+    public Result<CaseArchiveResponse> archive(@CurrentUser CurrentUserInfo currentUser,
+            @Valid @RequestBody ArchiveCaseRequest request) {
+        return Result.success(medicalRecordApplicationService.archive(currentUser, request));
+    }
+}

@@ -163,7 +163,7 @@
 
 ---
 
-## R16 NEW medical-record-service 骨架 + 病历 + 病案归档
+## R16 PASSED medical-record-service 骨架 + 病历 + 病案归档
 
 任务：创建medical-record-service（8111），实现AI病历草稿、正式病历、病案完整性检查、归档。含兼容入口POST /api/medical-record/generate、save、list、detail。AI流式final写回草稿，医生确认后保存正式病历。
 预期文件路径：`backend-services/medical-record-service/`
@@ -171,6 +171,10 @@
 选择理由：P0要求AI病历流式final写回草稿+医生保存正式病历+病案归档+CaseArchivedEvent。依赖R11 outpatient-service、R14 prescription-service、R15 pharmacy-service（病案blocking检查）。
 
 上下文：病案归档blocking条件：未支付/退款中/结果未完成/未发药/病历未确认。warning条件：通知失败/AI降级/RAG未命中。
+
+结果：`medical-record-service` 已作为 Maven 子模块接入，完成 AI 病历草稿、AI final 写回草稿、医生确认正式病历、病案完整性检查、病案归档、兼容入口、内部 AI final apply、Flyway schema/seed、Knife4j、health、JWT 当前用户解析、service-token guard 和 Outbox/Inbox 基础表。归档 blocking 覆盖未支付、退款中、结果未完成、未发药、病历未确认；warning 覆盖通知失败、AI 降级、RAG 未命中。无 blocking 时归档并写入 `CaseArchivedEvent`。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v16.md` 记录 `mvn -pl medical-record-service -am test -DskipITs` 通过，`medical-record-service` 11 通过、0 失败。
+上下文：R16 已完成后，下一轮从 `R17 NEW ai-service 骨架 + Spring AI + RAG + 流式` 继续。
 
 ---
 
