@@ -25,6 +25,7 @@
         <module>catalog-service</module>
         <module>patient-service</module>
         <module>registration-service</module>
+        <module>billing-service</module>
         <module>api-gateway</module>
     </modules>
 

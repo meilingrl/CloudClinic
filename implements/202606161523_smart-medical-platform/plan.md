@@ -261,3 +261,10 @@
 结果：v7 生产代码完成后，额外修复轮补齐了 patient-service 完整测试套件和 auth-service 内部患者登录专用测试。该轮是 R7 的测试修复，不代表计划中的 R8 已开始或完成。
 记录文件：`task_v7_fix.md`、`detail_v7_fix.md`、`code_v7_fix.md`、`test_v7_fix.md`、`verify_v7_fix.md` 及对应 `*_review_v7_fix_*`。
 测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v7_fix.md` 记录 `mvn -pl patient-service,auth-service -am test -DskipITs` 通过，588 通过、0 失败、1 跳过。
+
+## R9 PASSED billing-service 骨架 + 收费支付
+
+结果：`billing-service` 已作为 Maven 子模块接入，完成收费单、收费明细、模拟支付、退款/发票/日结基础表、内部 service-token 建单入口、内部模拟支付入口、患者/收费基础查询与支付 REST、Flyway schema/seed、Knife4j、health、service-token guard 与 Outbox 事件占位。已落地 `POST /api/internal/billing/charge-bills`、`POST /api/internal/billing/charge-bills/{chargeBillId}/pay`、`GET /api/billing/charge-bills`、`GET /api/billing/charge-bills/{chargeBillId}`、`POST /api/billing/charge-bills/{chargeBillId}/pay`。
+事件：已写入 `ChargeBillCreatedEvent`、`PaymentSucceededEvent` Outbox 占位；支付/退款事实源仍归属 billing-service，退款、发票、日结完整状态机保留到 R19。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v9.md` 记录 `mvn -pl billing-service -am test -DskipITs` 与后端 `mvn test -DskipITs` 均通过。
+选择理由：收费支付是挂号、医技、处置、处方和药房状态推进的事实来源，R9 完成后下一轮入口为 `R10 NEW notification-service 骨架 + WebSocket通知基础`。
