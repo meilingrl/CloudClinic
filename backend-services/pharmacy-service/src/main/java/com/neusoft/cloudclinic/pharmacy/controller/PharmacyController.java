@@ -6,8 +6,11 @@ import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.pharmacy.application.PharmacyApplicationService;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseStatus;
 import com.neusoft.cloudclinic.pharmacy.dto.CompleteDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.CompletePharmacyReturnRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.DispenseOrderResponse;
+import com.neusoft.cloudclinic.pharmacy.dto.PharmacyReturnResponse;
 import com.neusoft.cloudclinic.pharmacy.dto.PrepareDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.RequestPharmacyReturnRequest;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -53,5 +56,23 @@ public class PharmacyController {
     public Result<DispenseOrderResponse> complete(@PathVariable Long orderId,
             @CurrentUser CurrentUserInfo currentUser, @Valid @RequestBody(required = false) CompleteDispenseRequest request) {
         return Result.success(pharmacyApplicationService.complete(orderId, currentUser, request));
+    }
+
+    @PostMapping("/dispense-orders/{orderId}/returns")
+    public Result<PharmacyReturnResponse> requestReturn(@PathVariable Long orderId,
+            @CurrentUser CurrentUserInfo currentUser, @Valid @RequestBody RequestPharmacyReturnRequest request) {
+        return Result.success(pharmacyApplicationService.requestReturn(orderId, currentUser, request));
+    }
+
+    @GetMapping("/dispense-orders/{orderId}/returns")
+    public Result<List<PharmacyReturnResponse>> listReturns(@PathVariable Long orderId) {
+        return Result.success(pharmacyApplicationService.listReturns(orderId));
+    }
+
+    @PostMapping("/returns/{returnId}/complete")
+    public Result<PharmacyReturnResponse> completeReturn(@PathVariable Long returnId,
+            @CurrentUser CurrentUserInfo currentUser,
+            @Valid @RequestBody(required = false) CompletePharmacyReturnRequest request) {
+        return Result.success(pharmacyApplicationService.completeReturn(returnId, currentUser, request));
     }
 }

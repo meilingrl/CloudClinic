@@ -6,14 +6,20 @@ import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseItem;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseOrder;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseStatus;
+import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnRecord;
+import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnStatus;
 import com.neusoft.cloudclinic.pharmacy.dto.ApplyPrescriptionPaidEventRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.CompleteDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.CompletePharmacyReturnRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.DispenseItemRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.DispenseItemResponse;
 import com.neusoft.cloudclinic.pharmacy.dto.DispenseOrderResponse;
+import com.neusoft.cloudclinic.pharmacy.dto.PharmacyReturnResponse;
 import com.neusoft.cloudclinic.pharmacy.dto.PrepareDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.RequestPharmacyReturnRequest;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseItemRepository;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseOrderRepository;
+import com.neusoft.cloudclinic.pharmacy.repository.PharmacyReturnRecordRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -31,12 +37,15 @@ public class PharmacyApplicationService {
 
     private final DispenseOrderRepository dispenseOrderRepository;
     private final DispenseItemRepository dispenseItemRepository;
+    private final PharmacyReturnRecordRepository returnRecordRepository;
     private final PharmacyOutboxEventPublisher outboxEventPublisher;
 
     public PharmacyApplicationService(DispenseOrderRepository dispenseOrderRepository,
-            DispenseItemRepository dispenseItemRepository, PharmacyOutboxEventPublisher outboxEventPublisher) {
+            DispenseItemRepository dispenseItemRepository, PharmacyReturnRecordRepository returnRecordRepository,
+            PharmacyOutboxEventPublisher outboxEventPublisher) {
         this.dispenseOrderRepository = dispenseOrderRepository;
         this.dispenseItemRepository = dispenseItemRepository;
+        this.returnRecordRepository = returnRecordRepository;
         this.outboxEventPublisher = outboxEventPublisher;
     }
 
@@ -105,6 +114,7 @@ public class PharmacyApplicationService {
         DispenseOrder order = new DispenseOrder();
         order.setDispenseNo("DP" + UUID.randomUUID().toString().replace("-", "").substring(0, 22));
         order.setStatus(DispenseStatus.WAITING);
+        order.setReturnStatus(PharmacyReturnStatus.NONE);
         order.setPrescriptionId(request.prescriptionId());
         order.setPrescriptionNo(request.prescriptionNo());
         order.setMedicalOrderId(request.medicalOrderId());
@@ -124,6 +134,58 @@ public class PharmacyApplicationService {
                 .toList();
         dispenseItemRepository.saveAll(orderItems);
         return toResponse(order, orderItems);
+    }
+
+    @Transactional
+    public PharmacyReturnResponse requestReturn(Long orderId, CurrentUserInfo currentUser,
+            RequestPharmacyReturnRequest request) {
+        DispenseOrder order = requireOrder(orderId);
+        if (order.getStatus() != DispenseStatus.DISPENSED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only dispensed orders can be returned");
+        }
+        if (order.getReturnStatus() != PharmacyReturnStatus.NONE) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "return already exists");
+        }
+        PharmacyReturnRecord record = new PharmacyReturnRecord();
+        record.setReturnNo("PR" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+        record.setDispenseOrderId(order.getId());
+        record.setPrescriptionId(order.getPrescriptionId());
+        record.setPatientId(order.getPatientId());
+        record.setChargeBillId(order.getChargeBillId());
+        record.setPaymentRecordId(order.getPaymentRecordId());
+        record.setReason(request.reason());
+        record.setStatus(PharmacyReturnStatus.RETURN_REQUESTED);
+        record.setRequestedByStaffId(staffId(currentUser));
+        record.setRequestedAt(LocalDateTime.now());
+        returnRecordRepository.save(record);
+        order.setReturnStatus(PharmacyReturnStatus.RETURN_REQUESTED);
+        publishPharmacyReturnRequested(order, record);
+        return toReturnResponse(record);
+    }
+
+    @Transactional
+    public PharmacyReturnResponse completeReturn(Long returnId, CurrentUserInfo currentUser,
+            CompletePharmacyReturnRequest request) {
+        PharmacyReturnRecord record = returnRecordRepository.findById(returnId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (record.getStatus() != PharmacyReturnStatus.RETURN_REQUESTED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        DispenseOrder order = requireOrder(record.getDispenseOrderId());
+        record.setStatus(PharmacyReturnStatus.RETURNED);
+        record.setRefundRecordId(request == null ? null : request.refundRecordId());
+        record.setCompletedByStaffId(staffId(currentUser));
+        record.setCompletedAt(LocalDateTime.now());
+        order.setReturnStatus(PharmacyReturnStatus.RETURNED);
+        publishPharmacyReturnCompleted(order, record);
+        return toReturnResponse(record);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PharmacyReturnResponse> listReturns(Long orderId) {
+        requireOrder(orderId);
+        return returnRecordRepository.findByDispenseOrderIdOrderByCreatedAtDesc(orderId).stream()
+                .map(this::toReturnResponse).toList();
     }
 
     private DispenseOrder requireOrder(Long orderId) {
@@ -171,6 +233,34 @@ public class PharmacyApplicationService {
                 order.getVersion(), "pharmacy.dispense.completed.v1", payload);
     }
 
+    private void publishPharmacyReturnRequested(DispenseOrder order, PharmacyReturnRecord record) {
+        Map<String, Object> payload = returnPayload(order, record);
+        outboxEventPublisher.publish("PharmacyReturnRequestedEvent", "PharmacyReturnRecord", record.getId(),
+                record.getVersion(), "pharmacy.return.requested.v1", payload);
+    }
+
+    private void publishPharmacyReturnCompleted(DispenseOrder order, PharmacyReturnRecord record) {
+        Map<String, Object> payload = returnPayload(order, record);
+        payload.put("completedAt", record.getCompletedAt().toString());
+        outboxEventPublisher.publish("PharmacyReturnCompletedEvent", "PharmacyReturnRecord", record.getId(),
+                record.getVersion(), "pharmacy.return.completed.v1", payload);
+    }
+
+    private Map<String, Object> returnPayload(DispenseOrder order, PharmacyReturnRecord record) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("pharmacyReturnRecordId", record.getId());
+        payload.put("returnNo", record.getReturnNo());
+        payload.put("dispenseOrderId", order.getId());
+        payload.put("prescriptionId", order.getPrescriptionId());
+        payload.put("patientId", order.getPatientId());
+        payload.put("chargeBillId", order.getChargeBillId());
+        payload.put("paymentRecordId", order.getPaymentRecordId());
+        payload.put("refundRecordId", record.getRefundRecordId());
+        payload.put("status", record.getStatus().name());
+        payload.put("reason", record.getReason());
+        return payload;
+    }
+
     private Map<String, Object> orderPayload(DispenseOrder order, List<DispenseItem> orderItems) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("dispenseOrderId", order.getId());
@@ -191,6 +281,7 @@ public class PharmacyApplicationService {
 
     private DispenseOrderResponse toResponse(DispenseOrder order, List<DispenseItem> orderItems) {
         return new DispenseOrderResponse(order.getId(), order.getDispenseNo(), order.getStatus(),
+                order.getReturnStatus(),
                 order.getPrescriptionId(), order.getPrescriptionNo(), order.getMedicalOrderId(),
                 order.getVisitCaseId(), order.getRegistrationId(), order.getPatientId(), order.getDoctorStaffId(),
                 order.getDepartmentId(), order.getChargeBillId(), order.getPaymentRecordId(), order.getPaidAmount(),
@@ -203,5 +294,13 @@ public class PharmacyApplicationService {
         return new DispenseItemResponse(item.getId(), item.getDrugId(), item.getDrugName(), item.getDosage(),
                 item.getUsageMethod(), item.getFrequency(), item.getDurationDays(), item.getQuantity(),
                 item.getUnitPrice(), item.getAmount(), item.getRemarks());
+    }
+
+    private PharmacyReturnResponse toReturnResponse(PharmacyReturnRecord record) {
+        return new PharmacyReturnResponse(record.getId(), record.getReturnNo(), record.getDispenseOrderId(),
+                record.getPrescriptionId(), record.getPatientId(), record.getChargeBillId(),
+                record.getPaymentRecordId(), record.getRefundRecordId(), record.getReason(),
+                record.getStatus(), record.getRequestedByStaffId(), record.getRequestedAt(),
+                record.getCompletedByStaffId(), record.getCompletedAt(), record.getVersion());
     }
 }

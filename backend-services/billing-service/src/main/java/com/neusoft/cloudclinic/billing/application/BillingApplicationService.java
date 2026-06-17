@@ -4,23 +4,44 @@ import com.neusoft.cloudclinic.billing.domain.BillingBusinessType;
 import com.neusoft.cloudclinic.billing.domain.ChargeBill;
 import com.neusoft.cloudclinic.billing.domain.ChargeBillStatus;
 import com.neusoft.cloudclinic.billing.domain.ChargeItem;
+import com.neusoft.cloudclinic.billing.domain.InvoiceRecord;
+import com.neusoft.cloudclinic.billing.domain.InvoiceStatus;
 import com.neusoft.cloudclinic.billing.domain.PaymentRecord;
 import com.neusoft.cloudclinic.billing.domain.PaymentStatus;
+import com.neusoft.cloudclinic.billing.domain.RefundRecord;
+import com.neusoft.cloudclinic.billing.domain.RefundStatus;
+import com.neusoft.cloudclinic.billing.domain.SettlementRecord;
+import com.neusoft.cloudclinic.billing.domain.SettlementStatus;
+import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
+import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillResult;
+import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.InvoiceResponse;
+import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.PaymentResponse;
+import com.neusoft.cloudclinic.billing.dto.RefundResponse;
+import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.SettlementResponse;
 import com.neusoft.cloudclinic.billing.repository.ChargeBillRepository;
 import com.neusoft.cloudclinic.billing.repository.ChargeItemRepository;
+import com.neusoft.cloudclinic.billing.repository.InvoiceRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.PaymentRecordRepository;
+import com.neusoft.cloudclinic.billing.repository.RefundRecordRepository;
+import com.neusoft.cloudclinic.billing.repository.SettlementRecordRepository;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,14 +52,22 @@ public class BillingApplicationService {
     private final ChargeBillRepository chargeBillRepository;
     private final ChargeItemRepository chargeItemRepository;
     private final PaymentRecordRepository paymentRecordRepository;
+    private final RefundRecordRepository refundRecordRepository;
+    private final InvoiceRecordRepository invoiceRecordRepository;
+    private final SettlementRecordRepository settlementRecordRepository;
     private final BillingOutboxEventPublisher outboxEventPublisher;
 
     public BillingApplicationService(ChargeBillRepository chargeBillRepository,
             ChargeItemRepository chargeItemRepository, PaymentRecordRepository paymentRecordRepository,
+            RefundRecordRepository refundRecordRepository, InvoiceRecordRepository invoiceRecordRepository,
+            SettlementRecordRepository settlementRecordRepository,
             BillingOutboxEventPublisher outboxEventPublisher) {
         this.chargeBillRepository = chargeBillRepository;
         this.chargeItemRepository = chargeItemRepository;
         this.paymentRecordRepository = paymentRecordRepository;
+        this.refundRecordRepository = refundRecordRepository;
+        this.invoiceRecordRepository = invoiceRecordRepository;
+        this.settlementRecordRepository = settlementRecordRepository;
         this.outboxEventPublisher = outboxEventPublisher;
     }
 
@@ -90,6 +119,152 @@ public class BillingApplicationService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
     }
 
+    @Transactional
+    public RefundResponse applyRefund(Long chargeBillId, ApplyRefundRequest request) {
+        ChargeBill bill = requireBill(chargeBillId);
+        if (bill.getStatus() != ChargeBillStatus.PAID && bill.getStatus() != ChargeBillStatus.REFUNDING) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only paid bills can be refunded");
+        }
+        refundRecordRepository.findFirstByChargeBillIdAndStatusIn(chargeBillId,
+                        List.of(RefundStatus.APPLIED, RefundStatus.PROCESSING))
+                .ifPresent(existing -> {
+                    throw new BusinessException(ErrorCode.STATE_CONFLICT, "refund is already pending");
+                });
+        BigDecimal remaining = bill.getPaidAmount().subtract(bill.getRefundedAmount());
+        if (request.amount().compareTo(remaining) > 0) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "refund amount exceeds remaining paid amount");
+        }
+        PaymentRecord payment = paymentRecordRepository.findFirstByChargeBillIdOrderByPaidAtDesc(chargeBillId)
+                .orElse(null);
+        RefundRecord refund = new RefundRecord();
+        refund.setRefundNo("RF" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+        refund.setChargeBillId(bill.getId());
+        refund.setPaymentRecordId(payment == null ? null : payment.getId());
+        refund.setBusinessType(bill.getBusinessType());
+        refund.setBusinessId(bill.getBusinessId());
+        refund.setPatientId(bill.getPatientId());
+        refund.setAmount(request.amount());
+        refund.setReason(request.reason());
+        refund.setOperatorId(request.operatorId());
+        refund.setStatus(RefundStatus.APPLIED);
+        refund.setAppliedAt(LocalDateTime.now());
+        refundRecordRepository.save(refund);
+        bill.setStatus(ChargeBillStatus.REFUNDING);
+        publishRefund("RefundAppliedEvent", "billing.refund.applied.v1", refund, bill);
+        return toRefundResponse(refund);
+    }
+
+    @Transactional
+    public RefundResponse approveRefund(Long refundId, ApproveRefundRequest request) {
+        RefundRecord refund = requireRefund(refundId);
+        requireRefundPending(refund);
+        ChargeBill bill = requireBill(refund.getChargeBillId());
+        if (request != null && Boolean.TRUE.equals(request.simulateFailure())) {
+            refund.setStatus(RefundStatus.FAILED);
+            refund.setProcessedAt(LocalDateTime.now());
+            refund.setOperatorId(request.operatorId());
+            return toRefundResponse(refund);
+        }
+        refund.setStatus(RefundStatus.SUCCEEDED);
+        refund.setProcessedAt(LocalDateTime.now());
+        refund.setOperatorId(request == null ? refund.getOperatorId() : request.operatorId());
+        bill.setRefundedAmount(bill.getRefundedAmount().add(refund.getAmount()));
+        bill.setStatus(bill.getRefundedAmount().compareTo(bill.getPaidAmount()) >= 0
+                ? ChargeBillStatus.REFUNDED : ChargeBillStatus.PAID);
+        publishRefund("RefundSucceededEvent", "billing.refund.succeeded.v1", refund, bill);
+        return toRefundResponse(refund);
+    }
+
+    @Transactional
+    public RefundResponse rejectRefund(Long refundId, RejectRefundRequest request) {
+        RefundRecord refund = requireRefund(refundId);
+        requireRefundPending(refund);
+        ChargeBill bill = requireBill(refund.getChargeBillId());
+        refund.setStatus(RefundStatus.REJECTED);
+        refund.setRejectReason(request.rejectReason());
+        refund.setOperatorId(request.operatorId());
+        refund.setProcessedAt(LocalDateTime.now());
+        bill.setStatus(ChargeBillStatus.PAID);
+        publishRefund("RefundRejectedEvent", "billing.refund.rejected.v1", refund, bill);
+        return toRefundResponse(refund);
+    }
+
+    @Transactional
+    public RefundResponse closeFailedRefund(Long refundId, CloseRefundRequest request) {
+        RefundRecord refund = requireRefund(refundId);
+        if (refund.getStatus() != RefundStatus.FAILED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only failed refunds can be manually closed");
+        }
+        ChargeBill bill = requireBill(refund.getChargeBillId());
+        refund.setStatus(RefundStatus.MANUAL_CLOSED);
+        refund.setManualCloseReason(request.reason());
+        refund.setOperatorId(request.operatorId());
+        refund.setAllowArchive(Boolean.TRUE.equals(request.allowArchive()));
+        refund.setClosedAt(LocalDateTime.now());
+        bill.setStatus(ChargeBillStatus.PAID);
+        publishRefund("RefundManuallyClosedEvent", "billing.refund.manually-closed.v1", refund, bill);
+        return toRefundResponse(refund);
+    }
+
+    @Transactional(readOnly = true)
+    public List<RefundResponse> listRefunds(Long chargeBillId) {
+        return refundRecordRepository.findByChargeBillIdOrderByCreatedAtDesc(chargeBillId).stream()
+                .map(this::toRefundResponse).toList();
+    }
+
+    @Transactional
+    public InvoiceResponse issueInvoice(Long chargeBillId, IssueInvoiceRequest request) {
+        ChargeBill bill = requireBill(chargeBillId);
+        if (bill.getStatus() != ChargeBillStatus.PAID && bill.getStatus() != ChargeBillStatus.REFUNDED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only paid bills can be invoiced");
+        }
+        return invoiceRecordRepository.findFirstByChargeBillIdAndStatus(chargeBillId, InvoiceStatus.ISSUED)
+                .map(this::toInvoiceResponse)
+                .orElseGet(() -> createInvoice(bill));
+    }
+
+    @Transactional
+    public InvoiceResponse reprintInvoice(Long invoiceId) {
+        InvoiceRecord invoice = requireInvoice(invoiceId);
+        if (invoice.getStatus() != InvoiceStatus.ISSUED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        invoice.setPrintedCount(invoice.getPrintedCount() + 1);
+        invoice.setLastPrintedAt(LocalDateTime.now());
+        return toInvoiceResponse(invoice);
+    }
+
+    @Transactional(readOnly = true)
+    public List<InvoiceResponse> listInvoices(Long chargeBillId) {
+        return invoiceRecordRepository.findByChargeBillIdOrderByCreatedAtDesc(chargeBillId).stream()
+                .map(this::toInvoiceResponse).toList();
+    }
+
+    @Transactional
+    public SettlementResponse createSettlement(CreateSettlementRequest request) {
+        return settlementRecordRepository.findBySettlementDate(request.settlementDate())
+                .map(this::toSettlementResponse)
+                .orElseGet(() -> createNewSettlement(request.settlementDate()));
+    }
+
+    @Transactional
+    public SettlementResponse confirmSettlement(Long settlementId, ConfirmSettlementRequest request) {
+        SettlementRecord settlement = requireSettlement(settlementId);
+        if (settlement.getStatus() != SettlementStatus.GENERATED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        settlement.setStatus(SettlementStatus.CONFIRMED);
+        settlement.setConfirmedAt(LocalDateTime.now());
+        settlement.setConfirmedBy(request == null ? null : request.operatorId());
+        publishSettlement("SettlementLockedEvent", "billing.settlement.locked.v1", settlement);
+        return toSettlementResponse(settlement);
+    }
+
+    @Transactional(readOnly = true)
+    public SettlementResponse getSettlement(Long settlementId) {
+        return toSettlementResponse(requireSettlement(settlementId));
+    }
+
     private CreateChargeBillResult createNewChargeBill(CreateChargeBillRequest request,
             BillingBusinessType businessType, String sourceService) {
         ChargeBill bill = new ChargeBill();
@@ -126,6 +301,65 @@ public class BillingApplicationService {
         }
     }
 
+    private ChargeBill requireBill(Long chargeBillId) {
+        return chargeBillRepository.findById(chargeBillId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private RefundRecord requireRefund(Long refundId) {
+        return refundRecordRepository.findById(refundId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private InvoiceRecord requireInvoice(Long invoiceId) {
+        return invoiceRecordRepository.findById(invoiceId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private SettlementRecord requireSettlement(Long settlementId) {
+        return settlementRecordRepository.findById(settlementId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private void requireRefundPending(RefundRecord refund) {
+        if (refund.getStatus() != RefundStatus.APPLIED && refund.getStatus() != RefundStatus.PROCESSING) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private InvoiceResponse createInvoice(ChargeBill bill) {
+        InvoiceRecord invoice = new InvoiceRecord();
+        invoice.setInvoiceNo("INV" + UUID.randomUUID().toString().replace("-", "").substring(0, 22));
+        invoice.setChargeBillId(bill.getId());
+        invoice.setStatus(InvoiceStatus.ISSUED);
+        invoice.setIssuedAt(LocalDateTime.now());
+        invoice.setPrintedCount(1);
+        invoice.setLastPrintedAt(invoice.getIssuedAt());
+        invoiceRecordRepository.save(invoice);
+        return toInvoiceResponse(invoice);
+    }
+
+    private SettlementResponse createNewSettlement(LocalDate settlementDate) {
+        LocalDateTime start = settlementDate.atStartOfDay();
+        LocalDateTime end = settlementDate.plusDays(1).atStartOfDay();
+        List<PaymentRecord> payments = paymentRecordRepository.findByPaidAtBetween(start, end);
+        List<RefundRecord> refunds = refundRecordRepository.findByStatusAndProcessedAtBetween(
+                RefundStatus.SUCCEEDED, start, end);
+        SettlementRecord settlement = new SettlementRecord();
+        settlement.setSettlementDate(settlementDate);
+        settlement.setTotalPaidAmount(payments.stream().map(PaymentRecord::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add));
+        settlement.setTotalRefundedAmount(refunds.stream().map(RefundRecord::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add));
+        settlement.setPaymentCount(payments.size());
+        settlement.setRefundCount(refunds.size());
+        settlement.setInvoiceCount(0);
+        settlement.setStatus(SettlementStatus.GENERATED);
+        settlementRecordRepository.save(settlement);
+        publishSettlement("SettlementGeneratedEvent", "billing.settlement.generated.v1", settlement);
+        return toSettlementResponse(settlement);
+    }
+
     private void publishChargeBillCreated(ChargeBill bill) {
         outboxEventPublisher.publish("ChargeBillCreatedEvent", "ChargeBill", bill.getId(), bill.getVersion(),
                 "billing.charge-bill.created.v1", bill.getBusinessType().name(), Map.of(
@@ -150,9 +384,59 @@ public class BillingApplicationService {
                         "paidAt", payment.getPaidAt().toString()));
     }
 
+    private void publishRefund(String eventType, String routingKey, RefundRecord refund, ChargeBill bill) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("refundRecordId", refund.getId());
+        payload.put("refundNo", refund.getRefundNo());
+        payload.put("chargeBillId", refund.getChargeBillId());
+        payload.put("paymentRecordId", refund.getPaymentRecordId());
+        payload.put("businessType", refund.getBusinessType().name());
+        payload.put("businessId", refund.getBusinessId());
+        payload.put("patientId", refund.getPatientId());
+        payload.put("amount", refund.getAmount());
+        payload.put("status", refund.getStatus().name());
+        payload.put("billStatus", bill.getStatus().name());
+        outboxEventPublisher.publish(eventType, "RefundRecord", refund.getId(), refund.getVersion(),
+                routingKey, refund.getBusinessType().name(), payload);
+    }
+
+    private void publishSettlement(String eventType, String routingKey, SettlementRecord settlement) {
+        outboxEventPublisher.publish(eventType, "SettlementRecord", settlement.getId(), settlement.getVersion(),
+                routingKey, "SETTLEMENT", Map.of(
+                        "settlementId", settlement.getId(),
+                        "settlementDate", settlement.getSettlementDate().toString(),
+                        "totalPaidAmount", settlement.getTotalPaidAmount(),
+                        "totalRefundedAmount", settlement.getTotalRefundedAmount(),
+                        "paymentCount", settlement.getPaymentCount(),
+                        "refundCount", settlement.getRefundCount(),
+                        "status", settlement.getStatus().name()));
+    }
+
     private ChargeBillResponse toChargeBillResponse(ChargeBill bill) {
         return new ChargeBillResponse(bill.getId(), bill.getBillNo(), bill.getBusinessType(), bill.getBusinessId(),
                 bill.getPatientId(), bill.getTotalAmount(), bill.getPaidAmount(), bill.getStatus(), bill.getPaidAt(),
                 bill.getVersion());
+    }
+
+    private RefundResponse toRefundResponse(RefundRecord refund) {
+        return new RefundResponse(refund.getId(), refund.getRefundNo(), refund.getChargeBillId(),
+                refund.getPaymentRecordId(), refund.getBusinessType(), refund.getBusinessId(),
+                refund.getPatientId(), refund.getAmount(), refund.getStatus(), refund.getReason(),
+                refund.getRejectReason(), refund.getManualCloseReason(), refund.getAllowArchive(),
+                refund.getAppliedAt(), refund.getProcessedAt(), refund.getClosedAt(), refund.getVersion());
+    }
+
+    private InvoiceResponse toInvoiceResponse(InvoiceRecord invoice) {
+        return new InvoiceResponse(invoice.getId(), invoice.getInvoiceNo(), invoice.getChargeBillId(),
+                invoice.getStatus(), invoice.getIssuedAt(), invoice.getPrintedCount(),
+                invoice.getLastPrintedAt(), invoice.getVersion());
+    }
+
+    private SettlementResponse toSettlementResponse(SettlementRecord settlement) {
+        return new SettlementResponse(settlement.getId(), settlement.getSettlementDate(),
+                settlement.getTotalPaidAmount(), settlement.getTotalRefundedAmount(),
+                settlement.getPaymentCount(), settlement.getRefundCount(), settlement.getInvoiceCount(),
+                settlement.getStatus(), settlement.getConfirmedAt(), settlement.getConfirmedBy(),
+                settlement.getVersion());
     }
 }

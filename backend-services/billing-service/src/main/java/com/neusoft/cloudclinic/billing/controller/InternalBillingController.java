@@ -1,10 +1,15 @@
 package com.neusoft.cloudclinic.billing.controller;
 
 import com.neusoft.cloudclinic.billing.application.BillingApplicationService;
+import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillResult;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.PaymentResponse;
+import com.neusoft.cloudclinic.billing.dto.RefundResponse;
+import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
 import com.neusoft.cloudclinic.billing.security.ServiceTokenGuard;
 import com.neusoft.cloudclinic.common.api.Result;
 import io.jsonwebtoken.Claims;
@@ -43,5 +48,33 @@ public class InternalBillingController {
             @PathVariable Long chargeBillId, @Valid @RequestBody PayChargeBillRequest request) {
         serviceTokenGuard.requireScope(authorization, "billing.payment.create");
         return Result.success(billingApplicationService.pay(chargeBillId, request));
+    }
+
+    @PostMapping("/charge-bills/{chargeBillId}/refunds")
+    public Result<RefundResponse> applyRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @PathVariable Long chargeBillId, @Valid @RequestBody ApplyRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.apply");
+        return Result.success(billingApplicationService.applyRefund(chargeBillId, request));
+    }
+
+    @PostMapping("/refunds/{refundId}/approve")
+    public Result<RefundResponse> approveRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @PathVariable Long refundId, @Valid @RequestBody(required = false) ApproveRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.approve");
+        return Result.success(billingApplicationService.approveRefund(refundId, request));
+    }
+
+    @PostMapping("/refunds/{refundId}/reject")
+    public Result<RefundResponse> rejectRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @PathVariable Long refundId, @Valid @RequestBody RejectRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.reject");
+        return Result.success(billingApplicationService.rejectRefund(refundId, request));
+    }
+
+    @PostMapping("/refunds/{refundId}/manual-close")
+    public Result<RefundResponse> closeRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @PathVariable Long refundId, @Valid @RequestBody CloseRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.manual-close");
+        return Result.success(billingApplicationService.closeFailedRefund(refundId, request));
     }
 }

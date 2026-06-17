@@ -1,9 +1,19 @@
 package com.neusoft.cloudclinic.billing.controller;
 
 import com.neusoft.cloudclinic.billing.application.BillingApplicationService;
+import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
+import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.InvoiceResponse;
+import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.PaymentResponse;
+import com.neusoft.cloudclinic.billing.dto.RefundResponse;
+import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.SettlementResponse;
 import com.neusoft.cloudclinic.common.api.Result;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,5 +50,66 @@ public class BillingController {
     public Result<PaymentResponse> pay(@PathVariable Long chargeBillId,
             @Valid @RequestBody PayChargeBillRequest request) {
         return Result.success(billingApplicationService.pay(chargeBillId, request));
+    }
+
+    @PostMapping("/charge-bills/{chargeBillId}/refunds")
+    public Result<RefundResponse> applyRefund(@PathVariable Long chargeBillId,
+            @Valid @RequestBody ApplyRefundRequest request) {
+        return Result.success(billingApplicationService.applyRefund(chargeBillId, request));
+    }
+
+    @GetMapping("/charge-bills/{chargeBillId}/refunds")
+    public Result<List<RefundResponse>> listRefunds(@PathVariable Long chargeBillId) {
+        return Result.success(billingApplicationService.listRefunds(chargeBillId));
+    }
+
+    @PostMapping("/refunds/{refundId}/approve")
+    public Result<RefundResponse> approveRefund(@PathVariable Long refundId,
+            @Valid @RequestBody(required = false) ApproveRefundRequest request) {
+        return Result.success(billingApplicationService.approveRefund(refundId, request));
+    }
+
+    @PostMapping("/refunds/{refundId}/reject")
+    public Result<RefundResponse> rejectRefund(@PathVariable Long refundId,
+            @Valid @RequestBody RejectRefundRequest request) {
+        return Result.success(billingApplicationService.rejectRefund(refundId, request));
+    }
+
+    @PostMapping("/refunds/{refundId}/manual-close")
+    public Result<RefundResponse> closeRefund(@PathVariable Long refundId,
+            @Valid @RequestBody CloseRefundRequest request) {
+        return Result.success(billingApplicationService.closeFailedRefund(refundId, request));
+    }
+
+    @PostMapping("/charge-bills/{chargeBillId}/invoices")
+    public Result<InvoiceResponse> issueInvoice(@PathVariable Long chargeBillId,
+            @Valid @RequestBody(required = false) IssueInvoiceRequest request) {
+        return Result.success(billingApplicationService.issueInvoice(chargeBillId, request));
+    }
+
+    @GetMapping("/charge-bills/{chargeBillId}/invoices")
+    public Result<List<InvoiceResponse>> listInvoices(@PathVariable Long chargeBillId) {
+        return Result.success(billingApplicationService.listInvoices(chargeBillId));
+    }
+
+    @PostMapping("/invoices/{invoiceId}/reprint")
+    public Result<InvoiceResponse> reprintInvoice(@PathVariable Long invoiceId) {
+        return Result.success(billingApplicationService.reprintInvoice(invoiceId));
+    }
+
+    @PostMapping("/settlements")
+    public Result<SettlementResponse> createSettlement(@Valid @RequestBody CreateSettlementRequest request) {
+        return Result.success(billingApplicationService.createSettlement(request));
+    }
+
+    @GetMapping("/settlements/{settlementId}")
+    public Result<SettlementResponse> getSettlement(@PathVariable Long settlementId) {
+        return Result.success(billingApplicationService.getSettlement(settlementId));
+    }
+
+    @PostMapping("/settlements/{settlementId}/confirm")
+    public Result<SettlementResponse> confirmSettlement(@PathVariable Long settlementId,
+            @Valid @RequestBody(required = false) ConfirmSettlementRequest request) {
+        return Result.success(billingApplicationService.confirmSettlement(settlementId, request));
     }
 }

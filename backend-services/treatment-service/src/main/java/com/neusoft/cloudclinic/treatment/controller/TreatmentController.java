@@ -6,8 +6,11 @@ import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.treatment.application.TreatmentApplicationService;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskType;
 import com.neusoft.cloudclinic.treatment.dto.CompleteTaskRequest;
+import com.neusoft.cloudclinic.treatment.dto.CorrectTreatmentExecutionRecordRequest;
 import com.neusoft.cloudclinic.treatment.dto.CreateTreatmentExecutionRecordRequest;
+import com.neusoft.cloudclinic.treatment.dto.ResolveManualReviewRequest;
 import com.neusoft.cloudclinic.treatment.dto.TreatmentExecutionRecordResponse;
+import com.neusoft.cloudclinic.treatment.dto.TreatmentManualReviewResponse;
 import com.neusoft.cloudclinic.treatment.dto.TreatmentTaskResponse;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -71,5 +74,23 @@ public class TreatmentController {
     @GetMapping("/tasks/{taskId}/execution-records")
     public Result<List<TreatmentExecutionRecordResponse>> listExecutionRecords(@PathVariable Long taskId) {
         return Result.success(treatmentApplicationService.listExecutionRecords(taskId));
+    }
+
+    @PostMapping("/execution-records/{recordId}/correct")
+    public Result<TreatmentExecutionRecordResponse> correctExecutionRecord(
+            @CurrentUser CurrentUserInfo currentUser, @PathVariable Long recordId,
+            @Valid @RequestBody CorrectTreatmentExecutionRecordRequest request) {
+        return Result.success(treatmentApplicationService.correctExecutionRecord(currentUser, recordId, request));
+    }
+
+    @PostMapping("/tasks/{taskId}/manual-reviews/resolve")
+    public Result<TreatmentManualReviewResponse> resolveManualReview(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long taskId, @Valid @RequestBody ResolveManualReviewRequest request) {
+        return Result.success(treatmentApplicationService.resolveManualReview(currentUser, taskId, request));
+    }
+
+    @GetMapping("/tasks/{taskId}/manual-reviews")
+    public Result<List<TreatmentManualReviewResponse>> listManualReviews(@PathVariable Long taskId) {
+        return Result.success(treatmentApplicationService.listManualReviews(taskId));
     }
 }

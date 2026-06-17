@@ -17,6 +17,9 @@ public class DispenseOrder extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private DispenseStatus status;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "return_status", nullable = false, length = 32)
+    private PharmacyReturnStatus returnStatus = PharmacyReturnStatus.NONE;
     @Column(name = "prescription_id", nullable = false)
     private Long prescriptionId;
     @Column(name = "prescription_no", nullable = false, length = 32)
@@ -56,6 +59,8 @@ public class DispenseOrder extends BaseEntity {
     public void setDispenseNo(String dispenseNo) { this.dispenseNo = dispenseNo; }
     public DispenseStatus getStatus() { return status; }
     public void setStatus(DispenseStatus status) { this.status = status; }
+    public PharmacyReturnStatus getReturnStatus() { return returnStatus; }
+    public void setReturnStatus(PharmacyReturnStatus returnStatus) { this.returnStatus = returnStatus; }
     public Long getPrescriptionId() { return prescriptionId; }
     public void setPrescriptionId(Long prescriptionId) { this.prescriptionId = prescriptionId; }
     public String getPrescriptionNo() { return prescriptionNo; }

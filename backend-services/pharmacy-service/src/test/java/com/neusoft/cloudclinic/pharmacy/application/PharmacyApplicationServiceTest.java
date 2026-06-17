@@ -15,12 +15,17 @@ import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseItem;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseOrder;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseStatus;
+import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnRecord;
+import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnStatus;
 import com.neusoft.cloudclinic.pharmacy.dto.ApplyPrescriptionPaidEventRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.CompleteDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.CompletePharmacyReturnRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.DispenseItemRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.PrepareDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.RequestPharmacyReturnRequest;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseItemRepository;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseOrderRepository;
+import com.neusoft.cloudclinic.pharmacy.repository.PharmacyReturnRecordRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -33,9 +38,10 @@ class PharmacyApplicationServiceTest {
 
     private final DispenseOrderRepository orderRepository = mock(DispenseOrderRepository.class);
     private final DispenseItemRepository itemRepository = mock(DispenseItemRepository.class);
+    private final PharmacyReturnRecordRepository returnRecordRepository = mock(PharmacyReturnRecordRepository.class);
     private final PharmacyOutboxEventPublisher outboxEventPublisher = mock(PharmacyOutboxEventPublisher.class);
     private final PharmacyApplicationService service = new PharmacyApplicationService(
-            orderRepository, itemRepository, outboxEventPublisher);
+            orderRepository, itemRepository, returnRecordRepository, outboxEventPublisher);
 
     @Test
     void applyPrescriptionPaidCreatesWaitingOrderIdempotently() {
@@ -126,6 +132,35 @@ class PharmacyApplicationServiceTest {
         assertThatThrownBy(() -> service.listMine(null)).isInstanceOf(BusinessException.class);
     }
 
+    @Test
+    void returnCanOnlyBeRequestedAfterDispenseAndCompletePublishesEvent() {
+        DispenseOrder order = order(501L, DispenseStatus.DISPENSED);
+        when(orderRepository.findById(501L)).thenReturn(Optional.of(order));
+        when(returnRecordRepository.save(any(PharmacyReturnRecord.class))).thenAnswer(invocation -> {
+            PharmacyReturnRecord saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 701L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var requested = service.requestReturn(501L, staffUser(), new RequestPharmacyReturnRequest("患者退药"));
+
+        assertThat(requested.status()).isEqualTo(PharmacyReturnStatus.RETURN_REQUESTED);
+        assertThat(order.getReturnStatus()).isEqualTo(PharmacyReturnStatus.RETURN_REQUESTED);
+        verify(outboxEventPublisher).publish(eq("PharmacyReturnRequestedEvent"), eq("PharmacyReturnRecord"),
+                eq(701L), eq(0L), eq("pharmacy.return.requested.v1"), anyMap());
+
+        PharmacyReturnRecord record = returnRecord(701L, 501L, PharmacyReturnStatus.RETURN_REQUESTED);
+        when(returnRecordRepository.findById(701L)).thenReturn(Optional.of(record));
+
+        var completed = service.completeReturn(701L, staffUser(), new CompletePharmacyReturnRequest(801L, null));
+
+        assertThat(completed.status()).isEqualTo(PharmacyReturnStatus.RETURNED);
+        assertThat(completed.refundRecordId()).isEqualTo(801L);
+        verify(outboxEventPublisher).publish(eq("PharmacyReturnCompletedEvent"), eq("PharmacyReturnRecord"),
+                eq(701L), eq(0L), eq("pharmacy.return.completed.v1"), anyMap());
+    }
+
     private ApplyPrescriptionPaidEventRequest paidEvent() {
         return new ApplyPrescriptionPaidEventRequest("evt-1", 101L, "RX101", 90011L, 80001L, 70001L,
                 1001L, 301L, 12L, 810101L, 820101L, new BigDecimal("28.00"), LocalDateTime.now(),
@@ -143,6 +178,8 @@ class PharmacyApplicationServiceTest {
         order.setPrescriptionNo("RX101");
         order.setVisitCaseId(80001L);
         order.setPatientId(1001L);
+        order.setChargeBillId(810101L);
+        order.setPaymentRecordId(820101L);
         order.setPaidAt(LocalDateTime.now());
         return order;
     }
@@ -161,5 +198,21 @@ class PharmacyApplicationServiceTest {
     private CurrentUserInfo staffUser() {
         return new CurrentUserInfo(2L, "PHARMACY", Set.of("PHARMACY"), null,
                 401L, 12L, 21L, "default", 1L, 1L);
+    }
+
+    private PharmacyReturnRecord returnRecord(Long id, Long orderId, PharmacyReturnStatus status) {
+        PharmacyReturnRecord record = new PharmacyReturnRecord();
+        ReflectionTestUtils.setField(record, "id", id);
+        ReflectionTestUtils.setField(record, "version", 0L);
+        record.setReturnNo("PR" + id);
+        record.setDispenseOrderId(orderId);
+        record.setPrescriptionId(101L);
+        record.setPatientId(1001L);
+        record.setChargeBillId(810101L);
+        record.setPaymentRecordId(820101L);
+        record.setReason("患者退药");
+        record.setStatus(status);
+        record.setRequestedAt(LocalDateTime.now());
+        return record;
     }
 }

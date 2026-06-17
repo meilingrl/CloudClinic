@@ -205,12 +205,16 @@
 
 ---
 
-## R19 NEW 退款、退药、发票、日结补齐
+## R19 PASSED 退款、退药、发票、日结补齐
 
 任务：在billing-service补齐退款、发票、日结；在pharmacy-service补齐退药；在treatment-service补齐执行记录更正和人工处理闭合。覆盖RefundSucceededEvent/RefundRejectedEvent/RefundManuallyClosedEvent/PharmacyReturnRequestedEvent/PharmacyReturnCompletedEvent等完整事件链。
 预期文件路径：`backend-services/billing-service/`、`pharmacy-service/`、`treatment-service/`补齐
 
 选择理由：第三阶段能力。退款和退药是完整交付必做。
+
+结果：`billing-service` 已补齐退款申请、审核成功、驳回、失败后人工关闭、发票开具/补打/查询、日结生成/确认/查询，并写入 `RefundAppliedEvent`、`RefundSucceededEvent`、`RefundRejectedEvent`、`RefundManuallyClosedEvent`、`SettlementGeneratedEvent`、`SettlementLockedEvent` Outbox；`pharmacy-service` 已补齐已发药后退药申请与退药完成，保留发药事实并写入 `PharmacyReturnRequestedEvent`、`PharmacyReturnCompletedEvent`；`treatment-service` 已补齐执行记录更正、旧记录作废、新记录确认、人工处理闭合和对应 Outbox 事件。
+测试：`mvn -pl billing-service,pharmacy-service,treatment-service -am test -DskipITs` 通过；billing-service 10 通过，treatment-service 11 通过，pharmacy-service 12 通过。
+上下文：本轮未改动 `api-gateway`，既有 `/api/billing/**`、`/api/pharmacy/**`、`/api/treatment/**` 路由继续适用。R19 已完成后，下一轮从 `R20 NEW 影像AI、医技AI报告、AI排班补齐` 继续。
 
 ---
 

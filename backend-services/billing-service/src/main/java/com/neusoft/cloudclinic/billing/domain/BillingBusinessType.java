@@ -5,5 +5,6 @@ public enum BillingBusinessType {
     EXAMINATION,
     LAB_TEST,
     TREATMENT,
-    PRESCRIPTION
+    PRESCRIPTION,
+    PHARMACY_RETURN
 }

@@ -14,13 +14,18 @@ import static org.mockito.Mockito.when;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecord;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecordStatus;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentManualReviewRecord;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTask;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskStatus;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskType;
 import com.neusoft.cloudclinic.treatment.dto.ApplyPaymentSucceededEventRequest;
 import com.neusoft.cloudclinic.treatment.dto.CompleteTaskRequest;
+import com.neusoft.cloudclinic.treatment.dto.CorrectTreatmentExecutionRecordRequest;
 import com.neusoft.cloudclinic.treatment.dto.CreateTreatmentExecutionRecordRequest;
+import com.neusoft.cloudclinic.treatment.dto.ResolveManualReviewRequest;
 import com.neusoft.cloudclinic.treatment.repository.TreatmentExecutionRecordRepository;
+import com.neusoft.cloudclinic.treatment.repository.TreatmentManualReviewRecordRepository;
 import com.neusoft.cloudclinic.treatment.repository.TreatmentTaskRepository;
 import java.util.List;
 import java.util.Optional;
@@ -32,9 +37,11 @@ class TreatmentApplicationServiceTest {
 
     private final TreatmentTaskRepository taskRepository = mock(TreatmentTaskRepository.class);
     private final TreatmentExecutionRecordRepository recordRepository = mock(TreatmentExecutionRecordRepository.class);
+    private final TreatmentManualReviewRecordRepository manualReviewRecordRepository =
+            mock(TreatmentManualReviewRecordRepository.class);
     private final TreatmentOutboxEventPublisher outboxEventPublisher = mock(TreatmentOutboxEventPublisher.class);
     private final TreatmentApplicationService service = new TreatmentApplicationService(
-            taskRepository, recordRepository, outboxEventPublisher);
+            taskRepository, recordRepository, manualReviewRecordRepository, outboxEventPublisher);
 
     @Test
     void paymentSucceededCreatesTreatmentTaskIdempotently() {
@@ -116,6 +123,51 @@ class TreatmentApplicationServiceTest {
         assertThat(records.get(0).executionContent()).isEqualTo("治疗中追加记录");
     }
 
+    @Test
+    void correctsCompletedExecutionRecordAndPublishesEvent() {
+        TreatmentTask task = task(101L, TreatmentTaskStatus.COMPLETED);
+        TreatmentExecutionRecord oldRecord = record(301L, 101L, "旧记录");
+        when(recordRepository.findById(301L)).thenReturn(Optional.of(oldRecord));
+        when(taskRepository.findById(101L)).thenReturn(Optional.of(task));
+        when(recordRepository.save(any(TreatmentExecutionRecord.class))).thenAnswer(invocation -> {
+            TreatmentExecutionRecord saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 302L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var corrected = service.correctExecutionRecord(staffUser(), 301L,
+                new CorrectTreatmentExecutionRecordRequest("更正后记录", "更正材料", "录入错误"));
+
+        assertThat(corrected.id()).isEqualTo(302L);
+        assertThat(oldRecord.getRecordStatus()).isEqualTo(TreatmentExecutionRecordStatus.VOIDED_BY_CORRECTION);
+        assertThat(oldRecord.getCorrectedByRecordId()).isEqualTo(302L);
+        verify(outboxEventPublisher).publish(eq("TreatmentExecutionRecordCorrectedEvent"),
+                eq("TreatmentExecutionRecord"), eq(302L), eq(0L),
+                eq("treatment.execution-record.corrected.v1"), anyMap());
+    }
+
+    @Test
+    void resolvesManualReviewAndClosesTask() {
+        TreatmentTask task = task(101L, TreatmentTaskStatus.IN_PROGRESS);
+        when(taskRepository.findById(101L)).thenReturn(Optional.of(task));
+        when(manualReviewRecordRepository.save(any(TreatmentManualReviewRecord.class))).thenAnswer(invocation -> {
+            TreatmentManualReviewRecord saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 401L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var resolved = service.resolveManualReview(staffUser(), 101L,
+                new ResolveManualReviewRequest("REFUND_CONFIRMED", "退款后人工闭合", "RF201", true));
+
+        assertThat(resolved.id()).isEqualTo(401L);
+        assertThat(task.getStatus()).isEqualTo(TreatmentTaskStatus.MANUAL_CLOSED);
+        verify(outboxEventPublisher).publish(eq("TreatmentManualReviewResolvedEvent"),
+                eq("TreatmentManualReviewRecord"), eq(401L), eq(0L),
+                eq("treatment.manual-review.resolved.v1"), anyMap());
+    }
+
     private ApplyPaymentSucceededEventRequest payment(String businessType, Long chargeBillId,
             Long paymentRecordId, String itemName) {
         return new ApplyPaymentSucceededEventRequest("event-" + paymentRecordId, paymentRecordId, chargeBillId,
@@ -146,6 +198,7 @@ class TreatmentApplicationServiceTest {
         record.setExecutionContent(content);
         record.setMaterialsUsed("敷料");
         record.setOperatorStaffId(301L);
+        record.setRecordStatus(TreatmentExecutionRecordStatus.CONFIRMED);
         record.setRecordedAt(java.time.LocalDateTime.now());
         return record;
     }

@@ -4,15 +4,21 @@ import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecord;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecordStatus;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentManualReviewRecord;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTask;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskStatus;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskType;
 import com.neusoft.cloudclinic.treatment.dto.ApplyPaymentSucceededEventRequest;
 import com.neusoft.cloudclinic.treatment.dto.CompleteTaskRequest;
+import com.neusoft.cloudclinic.treatment.dto.CorrectTreatmentExecutionRecordRequest;
 import com.neusoft.cloudclinic.treatment.dto.CreateTreatmentExecutionRecordRequest;
+import com.neusoft.cloudclinic.treatment.dto.ResolveManualReviewRequest;
 import com.neusoft.cloudclinic.treatment.dto.TreatmentExecutionRecordResponse;
+import com.neusoft.cloudclinic.treatment.dto.TreatmentManualReviewResponse;
 import com.neusoft.cloudclinic.treatment.dto.TreatmentTaskResponse;
 import com.neusoft.cloudclinic.treatment.repository.TreatmentExecutionRecordRepository;
+import com.neusoft.cloudclinic.treatment.repository.TreatmentManualReviewRecordRepository;
 import com.neusoft.cloudclinic.treatment.repository.TreatmentTaskRepository;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -27,13 +33,16 @@ public class TreatmentApplicationService {
 
     private final TreatmentTaskRepository taskRepository;
     private final TreatmentExecutionRecordRepository recordRepository;
+    private final TreatmentManualReviewRecordRepository manualReviewRecordRepository;
     private final TreatmentOutboxEventPublisher outboxEventPublisher;
 
     public TreatmentApplicationService(TreatmentTaskRepository taskRepository,
             TreatmentExecutionRecordRepository recordRepository,
+            TreatmentManualReviewRecordRepository manualReviewRecordRepository,
             TreatmentOutboxEventPublisher outboxEventPublisher) {
         this.taskRepository = taskRepository;
         this.recordRepository = recordRepository;
+        this.manualReviewRecordRepository = manualReviewRecordRepository;
         this.outboxEventPublisher = outboxEventPublisher;
     }
 
@@ -100,6 +109,7 @@ public class TreatmentApplicationService {
         record.setExecutionContent(request.executionSummary());
         record.setMaterialsUsed(request.materialsUsed());
         record.setOperatorStaffId(staffId(currentUser));
+        record.setRecordStatus(TreatmentExecutionRecordStatus.CONFIRMED);
         record.setRecordedAt(task.getCompletedAt());
         recordRepository.save(record);
 
@@ -119,9 +129,70 @@ public class TreatmentApplicationService {
         record.setExecutionContent(request.executionContent());
         record.setMaterialsUsed(request.materialsUsed());
         record.setOperatorStaffId(staffId(currentUser));
+        record.setRecordStatus(TreatmentExecutionRecordStatus.CONFIRMED);
         record.setRecordedAt(LocalDateTime.now());
         recordRepository.save(record);
         return toRecordResponse(record);
+    }
+
+    @Transactional
+    public TreatmentExecutionRecordResponse correctExecutionRecord(CurrentUserInfo currentUser, Long recordId,
+            CorrectTreatmentExecutionRecordRequest request) {
+        TreatmentExecutionRecord oldRecord = recordRepository.findById(recordId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (oldRecord.getRecordStatus() != TreatmentExecutionRecordStatus.CONFIRMED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        TreatmentTask task = requireTask(oldRecord.getTaskId());
+        if (task.getStatus() != TreatmentTaskStatus.COMPLETED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only completed treatment records can be corrected");
+        }
+        TreatmentExecutionRecord newRecord = new TreatmentExecutionRecord();
+        newRecord.setTaskId(oldRecord.getTaskId());
+        newRecord.setExecutionContent(request.executionContent());
+        newRecord.setMaterialsUsed(request.materialsUsed());
+        newRecord.setOperatorStaffId(staffId(currentUser));
+        newRecord.setRecordStatus(TreatmentExecutionRecordStatus.CONFIRMED);
+        newRecord.setCorrectionReason(request.reason());
+        newRecord.setRecordedAt(LocalDateTime.now());
+        recordRepository.save(newRecord);
+
+        oldRecord.setRecordStatus(TreatmentExecutionRecordStatus.VOIDED_BY_CORRECTION);
+        oldRecord.setCorrectedByRecordId(newRecord.getId());
+        oldRecord.setCorrectionReason(request.reason());
+        publishTreatmentRecordCorrected(task, oldRecord, newRecord);
+        return toRecordResponse(newRecord);
+    }
+
+    @Transactional
+    public TreatmentManualReviewResponse resolveManualReview(CurrentUserInfo currentUser, Long taskId,
+            ResolveManualReviewRequest request) {
+        TreatmentTask task = requireTask(taskId);
+        if (task.getStatus() == TreatmentTaskStatus.CREATED || task.getStatus() == TreatmentTaskStatus.ACCEPTED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "manual review requires started or completed task");
+        }
+        if (task.getStatus() == TreatmentTaskStatus.MANUAL_CLOSED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        TreatmentManualReviewRecord record = new TreatmentManualReviewRecord();
+        record.setTaskId(taskId);
+        record.setResolution(request.resolution());
+        record.setReason(request.reason());
+        record.setFinancialReference(request.financialReference());
+        record.setAllowArchive(request.allowArchive());
+        record.setResolvedByStaffId(staffId(currentUser));
+        record.setResolvedAt(LocalDateTime.now());
+        manualReviewRecordRepository.save(record);
+        task.setStatus(TreatmentTaskStatus.MANUAL_CLOSED);
+        publishManualReviewResolved(task, record);
+        return toManualReviewResponse(record);
+    }
+
+    @Transactional(readOnly = true)
+    public List<TreatmentManualReviewResponse> listManualReviews(Long taskId) {
+        requireTask(taskId);
+        return manualReviewRecordRepository.findByTaskIdOrderByResolvedAtDesc(taskId).stream()
+                .map(this::toManualReviewResponse).toList();
     }
 
     @Transactional(readOnly = true)
@@ -195,6 +266,37 @@ public class TreatmentApplicationService {
                 task.getVersion(), "treatment.completed.v1", payload);
     }
 
+    private void publishTreatmentRecordCorrected(TreatmentTask task, TreatmentExecutionRecord oldRecord,
+            TreatmentExecutionRecord newRecord) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("treatmentTaskId", task.getId());
+        payload.put("medicalOrderId", task.getMedicalOrderId());
+        payload.put("visitCaseId", task.getVisitCaseId());
+        payload.put("patientId", task.getPatientId());
+        payload.put("oldExecutionRecordId", oldRecord.getId());
+        payload.put("newExecutionRecordId", newRecord.getId());
+        payload.put("reason", newRecord.getCorrectionReason());
+        payload.put("correctedAt", newRecord.getRecordedAt().toString());
+        outboxEventPublisher.publish("TreatmentExecutionRecordCorrectedEvent", "TreatmentExecutionRecord",
+                newRecord.getId(), newRecord.getVersion(), "treatment.execution-record.corrected.v1", payload);
+    }
+
+    private void publishManualReviewResolved(TreatmentTask task, TreatmentManualReviewRecord record) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("treatmentTaskId", task.getId());
+        payload.put("manualReviewRecordId", record.getId());
+        payload.put("medicalOrderId", task.getMedicalOrderId());
+        payload.put("visitCaseId", task.getVisitCaseId());
+        payload.put("patientId", task.getPatientId());
+        payload.put("resolution", record.getResolution());
+        payload.put("reason", record.getReason());
+        payload.put("financialReference", record.getFinancialReference());
+        payload.put("allowArchive", record.getAllowArchive());
+        payload.put("resolvedAt", record.getResolvedAt().toString());
+        outboxEventPublisher.publish("TreatmentManualReviewResolvedEvent", "TreatmentManualReviewRecord",
+                record.getId(), record.getVersion(), "treatment.manual-review.resolved.v1", payload);
+    }
+
     private TreatmentTaskResponse toTaskResponse(TreatmentTask task) {
         return new TreatmentTaskResponse(task.getId(), task.getTaskNo(), task.getTaskType(), task.getStatus(),
                 task.getMedicalOrderId(), task.getVisitCaseId(), task.getRegistrationId(), task.getPatientId(),
@@ -205,6 +307,14 @@ public class TreatmentApplicationService {
 
     private TreatmentExecutionRecordResponse toRecordResponse(TreatmentExecutionRecord record) {
         return new TreatmentExecutionRecordResponse(record.getId(), record.getTaskId(), record.getExecutionContent(),
-                record.getMaterialsUsed(), record.getOperatorStaffId(), record.getRecordedAt(), record.getVersion());
+                record.getMaterialsUsed(), record.getOperatorStaffId(), record.getRecordStatus(),
+                record.getCorrectedByRecordId(), record.getCorrectionReason(), record.getRecordedAt(),
+                record.getVersion());
+    }
+
+    private TreatmentManualReviewResponse toManualReviewResponse(TreatmentManualReviewRecord record) {
+        return new TreatmentManualReviewResponse(record.getId(), record.getTaskId(), record.getResolution(),
+                record.getReason(), record.getFinancialReference(), record.getAllowArchive(),
+                record.getResolvedByStaffId(), record.getResolvedAt(), record.getVersion());
     }
 }
