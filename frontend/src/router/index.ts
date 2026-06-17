@@ -1,0 +1,27 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import LoginView from '@/views/LoginView.vue'
+import WorkspaceView from '@/views/WorkspaceView.vue'
+import { useAuthStore } from '@/stores/auth'
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/', redirect: '/workspace' },
+    { path: '/login', component: LoginView },
+    { path: '/workspace', component: WorkspaceView, meta: { requiresAuth: true } },
+  ],
+})
+
+router.beforeEach((to) => {
+  const auth = useAuthStore()
+  auth.restore()
+  if (to.meta.requiresAuth && !auth.isAuthenticated) {
+    return '/login'
+  }
+  if (to.path === '/login' && auth.isAuthenticated) {
+    return '/workspace'
+  }
+  return true
+})
+
+export default router

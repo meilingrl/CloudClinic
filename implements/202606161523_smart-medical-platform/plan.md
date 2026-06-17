@@ -244,12 +244,16 @@
 
 ---
 
-## R22 NEW 完整前端页面
+## R22 PASSED 完整前端页面
 
 任务：完成Vue 3前端全部角色工作台页面：患者端、医生端、医技端、处置端、药房端、收费员端、管理端。Pinia stores、路由、API client、SSE重连、WebSocket补拉、AI流式展示。
 预期文件路径：`frontend/`
 
 选择理由：第三阶段完成全部前端页面。前后端联调依赖所有后端服务API就绪。
+
+结果：新增 `frontend/` Vue 3 + TypeScript + Vite + Element Plus 前端工程，完成统一登录与角色切换、患者/医生/医技/处置/药房/收费员/管理端工作台、表格待办、状态标签、详情抽屉、角色动作按钮、Pinia stores、Vue Router 守卫、Axios API client、真实网关路径与 mock fallback、通知中心 WebSocket `/ws/notifications` 自动重连与 `/api/notifications/pull` 游标补拉、`/api/notifications/read` 已读写回，以及 AI 流式会话 EventSource/mock 降级展示。
+测试：`cd frontend && npm install` 成功且 0 漏洞；`npm run build` 通过 `vue-tsc --noEmit` 与 `vite build`。已启动 dev server `http://localhost:5174/` 并用 `curl -I` 验证返回 `HTTP/1.1 200 OK`。
+上下文：前端保留真实 API 边界并允许后端不可用时演示 mock fallback；`frontend/.gitignore` 已排除 `node_modules/`、`dist/` 和日志。R22 已完成后，下一轮从 `R23 NEW 自动化验收 + 演示脚本 + 部署文档 + 答辩材料` 继续。
 
 ---
 
