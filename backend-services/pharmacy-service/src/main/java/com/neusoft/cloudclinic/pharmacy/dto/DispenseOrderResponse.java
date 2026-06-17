@@ -1,0 +1,14 @@
+package com.neusoft.cloudclinic.pharmacy.dto;
+
+import com.neusoft.cloudclinic.pharmacy.domain.DispenseStatus;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+public record DispenseOrderResponse(Long id, String dispenseNo, DispenseStatus status,
+        Long prescriptionId, String prescriptionNo, Long medicalOrderId, Long visitCaseId,
+        Long registrationId, Long patientId, Long doctorStaffId, Long departmentId,
+        Long chargeBillId, Long paymentRecordId, BigDecimal paidAmount, LocalDateTime paidAt,
+        Long preparedByStaffId, LocalDateTime preparedAt, Long dispensedByStaffId,
+        LocalDateTime dispensedAt, String remarks, Long version, List<DispenseItemResponse> items) {
+}

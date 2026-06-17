@@ -1,0 +1,165 @@
+package com.neusoft.cloudclinic.pharmacy.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.pharmacy.domain.DispenseItem;
+import com.neusoft.cloudclinic.pharmacy.domain.DispenseOrder;
+import com.neusoft.cloudclinic.pharmacy.domain.DispenseStatus;
+import com.neusoft.cloudclinic.pharmacy.dto.ApplyPrescriptionPaidEventRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.CompleteDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.DispenseItemRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.PrepareDispenseRequest;
+import com.neusoft.cloudclinic.pharmacy.repository.DispenseItemRepository;
+import com.neusoft.cloudclinic.pharmacy.repository.DispenseOrderRepository;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+class PharmacyApplicationServiceTest {
+
+    private final DispenseOrderRepository orderRepository = mock(DispenseOrderRepository.class);
+    private final DispenseItemRepository itemRepository = mock(DispenseItemRepository.class);
+    private final PharmacyOutboxEventPublisher outboxEventPublisher = mock(PharmacyOutboxEventPublisher.class);
+    private final PharmacyApplicationService service = new PharmacyApplicationService(
+            orderRepository, itemRepository, outboxEventPublisher);
+
+    @Test
+    void applyPrescriptionPaidCreatesWaitingOrderIdempotently() {
+        when(orderRepository.findByPrescriptionId(101L)).thenReturn(Optional.empty());
+        when(orderRepository.save(any(DispenseOrder.class))).thenAnswer(invocation -> {
+            DispenseOrder saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 501L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+        when(itemRepository.saveAll(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var created = service.applyPrescriptionPaid(paidEvent());
+
+        assertThat(created.status()).isEqualTo(DispenseStatus.WAITING);
+        assertThat(created.prescriptionId()).isEqualTo(101L);
+        assertThat(created.items()).hasSize(1);
+        verify(orderRepository).save(any(DispenseOrder.class));
+        verify(itemRepository).saveAll(any());
+    }
+
+    @Test
+    void applyPrescriptionPaidReturnsExistingOrderWithoutDuplicating() {
+        DispenseOrder existing = order(501L, DispenseStatus.WAITING);
+        when(orderRepository.findByPrescriptionId(101L)).thenReturn(Optional.of(existing));
+        when(itemRepository.findByDispenseOrderIdOrderByIdAsc(501L)).thenReturn(List.of(item(1L, 501L)));
+
+        var response = service.applyPrescriptionPaid(paidEvent());
+
+        assertThat(response.id()).isEqualTo(501L);
+        assertThat(response.items()).hasSize(1);
+        verify(orderRepository, never()).save(any());
+        verify(itemRepository, never()).saveAll(any());
+    }
+
+    @Test
+    void queueReturnsActiveOrdersByDefaultAndCanFilterStatus() {
+        when(orderRepository.findByStatusInOrderByCreatedAtAsc(List.of(
+                DispenseStatus.WAITING, DispenseStatus.PREPARING, DispenseStatus.PREPARED)))
+                .thenReturn(List.of(order(501L, DispenseStatus.WAITING)));
+        when(orderRepository.findByStatusOrderByCreatedAtAsc(DispenseStatus.PREPARED))
+                .thenReturn(List.of(order(502L, DispenseStatus.PREPARED)));
+
+        assertThat(service.queue(null)).extracting("status").containsExactly(DispenseStatus.WAITING);
+        assertThat(service.queue(DispenseStatus.PREPARED)).extracting("id").containsExactly(502L);
+    }
+
+    @Test
+    void prepareMovesWaitingOrderToPrepared() {
+        DispenseOrder order = order(501L, DispenseStatus.WAITING);
+        when(orderRepository.findById(501L)).thenReturn(Optional.of(order));
+
+        var prepared = service.prepare(501L, staffUser(), new PrepareDispenseRequest("药品已核对"));
+
+        assertThat(prepared.status()).isEqualTo(DispenseStatus.PREPARED);
+        assertThat(prepared.preparedByStaffId()).isEqualTo(401L);
+        assertThat(prepared.preparedAt()).isNotNull();
+    }
+
+    @Test
+    void completeRequiresPreparedAndPublishesDispenseCompletedEvent() {
+        DispenseOrder order = order(501L, DispenseStatus.PREPARED);
+        when(orderRepository.findById(501L)).thenReturn(Optional.of(order));
+        when(itemRepository.findByDispenseOrderIdOrderByIdAsc(501L)).thenReturn(List.of(item(1L, 501L)));
+
+        var completed = service.complete(501L, staffUser(), new CompleteDispenseRequest("患者已取药"));
+
+        assertThat(completed.status()).isEqualTo(DispenseStatus.DISPENSED);
+        assertThat(completed.dispensedByStaffId()).isEqualTo(401L);
+        verify(outboxEventPublisher).publish(eq("DispenseCompletedEvent"), eq("DispenseOrder"), eq(501L),
+                eq(0L), eq("pharmacy.dispense.completed.v1"), anyMap());
+    }
+
+    @Test
+    void invalidStateTransitionsAreRejected() {
+        when(orderRepository.findById(501L)).thenReturn(Optional.of(order(501L, DispenseStatus.WAITING)));
+
+        assertThatThrownBy(() -> service.complete(501L, staffUser(), new CompleteDispenseRequest(null)))
+                .isInstanceOf(BusinessException.class);
+
+        when(orderRepository.findById(502L)).thenReturn(Optional.of(order(502L, DispenseStatus.DISPENSED)));
+        assertThatThrownBy(() -> service.prepare(502L, staffUser(), new PrepareDispenseRequest(null)))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void listMineRequiresPatientIdentity() {
+        assertThatThrownBy(() -> service.listMine(null)).isInstanceOf(BusinessException.class);
+    }
+
+    private ApplyPrescriptionPaidEventRequest paidEvent() {
+        return new ApplyPrescriptionPaidEventRequest("evt-1", 101L, "RX101", 90011L, 80001L, 70001L,
+                1001L, 301L, 12L, 810101L, 820101L, new BigDecimal("28.00"), LocalDateTime.now(),
+                List.of(new DispenseItemRequest(6101L, "阿莫西林胶囊", "0.5g", "口服", "每日三次",
+                        3, 2, new BigDecimal("14.00"), null, "饭后服用")));
+    }
+
+    private DispenseOrder order(Long id, DispenseStatus status) {
+        DispenseOrder order = new DispenseOrder();
+        ReflectionTestUtils.setField(order, "id", id);
+        ReflectionTestUtils.setField(order, "version", 0L);
+        order.setDispenseNo("DP" + id);
+        order.setStatus(status);
+        order.setPrescriptionId(101L);
+        order.setPrescriptionNo("RX101");
+        order.setVisitCaseId(80001L);
+        order.setPatientId(1001L);
+        order.setPaidAt(LocalDateTime.now());
+        return order;
+    }
+
+    private DispenseItem item(Long id, Long orderId) {
+        DispenseItem item = new DispenseItem();
+        ReflectionTestUtils.setField(item, "id", id);
+        item.setDispenseOrderId(orderId);
+        item.setDrugName("阿莫西林胶囊");
+        item.setQuantity(2);
+        item.setUnitPrice(new BigDecimal("14.00"));
+        item.setAmount(new BigDecimal("28.00"));
+        return item;
+    }
+
+    private CurrentUserInfo staffUser() {
+        return new CurrentUserInfo(2L, "PHARMACY", Set.of("PHARMACY"), null,
+                401L, 12L, 21L, "default", 1L, 1L);
+    }
+}

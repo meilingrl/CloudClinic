@@ -148,7 +148,7 @@
 
 ---
 
-## R15 NEW pharmacy-service 骨架 + 发药
+## R15 PASSED pharmacy-service 骨架 + 发药
 
 任务：创建pharmacy-service（8110），实现待发药队列、配药、发药。只消费PrescriptionPaidEvent创建待发药记录，发布DispenseCompletedEvent。
 预期文件路径：`backend-services/pharmacy-service/`
@@ -156,6 +156,10 @@
 选择理由：P0要求处方支付后经PrescriptionPaidEvent创建药房待发药并完成发药。依赖R14 prescription-service。
 
 上下文：药房不直接消费PaymentSucceededEvent(PRESCRIPTION)建单，只消费PrescriptionPaidEvent。
+
+结果：`pharmacy-service` 已作为 Maven 子模块接入，完成待发药队列、配药、发药、内部 `PrescriptionPaidEvent` apply、Flyway schema/seed、Knife4j、health、JWT 当前用户解析、service-token guard 和 Outbox/Inbox 基础表。内部 apply 按 `prescriptionId` 幂等创建 `WAITING` 发药单和药品快照；配药流转到 `PREPARED`；发药完成流转到 `DISPENSED` 并写入 `DispenseCompletedEvent`。药房未直接消费 `PaymentSucceededEvent(PRESCRIPTION)` 建单。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v15.md` 记录 `mvn -pl pharmacy-service -am test -DskipITs` 通过，`pharmacy-service` 11 通过、0 失败。
+上下文：R15 已完成后，下一轮从 `R16 NEW medical-record-service 骨架 + 病历 + 病案归档` 继续。
 
 ---
 
