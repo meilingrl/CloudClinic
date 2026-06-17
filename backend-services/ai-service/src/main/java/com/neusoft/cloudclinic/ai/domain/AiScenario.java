@@ -1,0 +1,10 @@
+package com.neusoft.cloudclinic.ai.domain;
+
+public enum AiScenario {
+    TRIAGE,
+    PRE_CONSULTATION_CHAT,
+    DIAGNOSTIC_ASSIST,
+    ORDER_SUGGESTION,
+    PRESCRIPTION_REVIEW,
+    MEDICAL_RECORD_DRAFT
+}

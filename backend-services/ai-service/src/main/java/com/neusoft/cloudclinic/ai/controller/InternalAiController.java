@@ -1,0 +1,51 @@
+package com.neusoft.cloudclinic.ai.controller;
+
+import com.neusoft.cloudclinic.ai.application.AiApplicationService;
+import com.neusoft.cloudclinic.ai.dto.AiSceneRequest;
+import com.neusoft.cloudclinic.ai.dto.AiSceneResponse;
+import com.neusoft.cloudclinic.ai.dto.AiStreamChunkRequest;
+import com.neusoft.cloudclinic.ai.dto.AiStreamCreateRequest;
+import com.neusoft.cloudclinic.ai.dto.AiStreamSessionResponse;
+import com.neusoft.cloudclinic.ai.security.ServiceTokenGuard;
+import com.neusoft.cloudclinic.common.api.Result;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/internal/ai")
+public class InternalAiController {
+
+    private final AiApplicationService aiApplicationService;
+    private final ServiceTokenGuard serviceTokenGuard;
+
+    public InternalAiController(AiApplicationService aiApplicationService, ServiceTokenGuard serviceTokenGuard) {
+        this.aiApplicationService = aiApplicationService;
+        this.serviceTokenGuard = serviceTokenGuard;
+    }
+
+    @PostMapping("/scenes/invoke")
+    public Result<AiSceneResponse> invoke(@RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody AiSceneRequest request) {
+        serviceTokenGuard.requireScope(authorization, "ai.scene.invoke");
+        return Result.success(aiApplicationService.invoke(request));
+    }
+
+    @PostMapping("/stream-sessions")
+    public Result<AiStreamSessionResponse> createStreamSession(@RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody AiStreamCreateRequest request) {
+        serviceTokenGuard.requireScope(authorization, "ai.stream.manage");
+        return Result.success(aiApplicationService.createStreamSession(request));
+    }
+
+    @PostMapping("/stream-sessions/{sessionNo}/chunks")
+    public Result<AiStreamSessionResponse> appendChunk(@RequestHeader("Authorization") String authorization,
+            @PathVariable String sessionNo, @Valid @RequestBody AiStreamChunkRequest request) {
+        serviceTokenGuard.requireScope(authorization, "ai.stream.manage");
+        return Result.success(aiApplicationService.appendChunk(sessionNo, request));
+    }
+}

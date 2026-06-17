@@ -32,6 +32,7 @@
         <module>prescription-service</module>
         <module>pharmacy-service</module>
         <module>medical-record-service</module>
+        <module>ai-service</module>
         <module>notification-service</module>
         <module>api-gateway</module>
     </modules>

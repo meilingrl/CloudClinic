@@ -178,13 +178,17 @@
 
 ---
 
-## R17 NEW ai-service 骨架 + Spring AI + RAG + 流式
+## R17 PASSED ai-service 骨架 + Spring AI + RAG + 流式
 
 任务：创建ai-service（8112），实现Spring AI封装、Prompt模板、RAG、Embedding、VectorStore、AI记录、流式会话、mock和降级。场景覆盖TRIAGE/PRE_CONSULTATION_CHAT/DIAGNOSTIC_ASSIST/ORDER_SUGGESTION/PRESCRIPTION_REVIEW/MEDICAL_RECORD_DRAFT等。
 预期文件路径：`backend-services/ai-service/`
 
 选择理由：所有AI能力经ai-service统一封装，业务服务通过场景API调用。第一阶段先实现mock+基础流式，后续阶段补齐RAG和真实模型。
 上下文：业务服务不得直接依赖ChatClient/ChatModel/EmbeddingModel/VectorStore。
+
+结果：`ai-service` 已作为 Maven 子模块接入，完成统一 AI 场景 API、六类场景 mock/degraded 结构化结果、Prompt 模板 active 版本选择、AI 调用记录、RAG 未命中 warning/metadata、基础流式会话创建与 chunk/final 写回、Flyway schema/seed、Knife4j、health、JWT 当前用户解析、service-token guard 和 Outbox/Inbox 基础表。第一阶段使用稳定 mock 与降级实现，真实 provider、Embedding、VectorStore 和完整知识库管理按 R20/R21 继续补齐。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v17.md` 记录 `mvn -pl ai-service -am test -DskipITs` 通过，`ai-service` 9 通过、0 失败。
+上下文：R17 已完成后，下一轮从 `R18 NEW ops-service 骨架` 继续。
 
 ---
 
