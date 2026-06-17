@@ -28,8 +28,8 @@
 
 ## 提交哈希与推送状态
 
-- 提交哈希：待提交后回填。
-- 推送状态：待推送后回填。
+- R9 实现提交：`1680e75 feat: add billing service`。
+- 推送状态：已推送到 `origin/202606161523_smart-medical-platform`。
 
 ## 下一步入口
 
