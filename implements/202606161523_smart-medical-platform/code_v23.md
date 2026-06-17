@@ -5,10 +5,12 @@
 - 新增 `scripts/p0_acceptance.sh`：
   - 支持 `GATEWAY_URL`、`OUT_DIR`、`MODE` 参数。
   - 网关不可用或 `MODE=mock` 时生成确定性 P0 transcript。
-  - live 模式记录健康检查、登录入口和后续链路边界。
+  - live 模式真实调用患者注册、患者登录、预问诊/分诊、挂号、缴费、候诊、医生接诊、诊断、医嘱、处方、药房、病历归档、通知补拉和 AI SSE 边界，捕获关键 token/ID 并断言 `Result.code=SUCCESS`。
+  - live 模式缺少 seed 绑定、事件消费、下游任务或业务状态时退出非零，避免把“步骤已定义”误报为 E2E 通过。
 - 新增 `scripts/full_flow_acceptance.sh`：
   - 探测 8080、8101-8114 服务健康。
-  - 输出完整端到端验收阶段和证据要求。
+  - 调用 P0 脚本作为完整流程的严格业务断言基础。
+  - mock 模式仅生成离线材料，live 模式不降级伪通过。
 - 新增 `scripts/demo_story.sh`：
   - 输出答辩演示角色、路径和截图/证据清单。
 - 新增 `scripts/exception_scenarios.sh`：

@@ -18,7 +18,7 @@ probe() {
   local name="$1"
   local url="$2"
   local status
-  status="$(curl -sS -o /dev/null -w "%{http_code}" "$url" || true)"
+  status="$(curl -s -o /dev/null -w "%{http_code}" "$url" || true)"
   append "| $name | \`$url\` | HTTP_$status |"
 }
 
@@ -42,25 +42,60 @@ done
 append ""
 append "## End-to-End Scenario"
 append ""
-append "| Phase | Coverage | Expected Evidence |"
-append "|-------|----------|-------------------|"
-append "| 1 Patient | register/login, pre-consultation, triage | patient token, triage result, department recommendation |"
-append "| 2 Registration | create registration, charge bill, payment, waiting queue | paid registration, queue ticket, RegistrationPaidEvent |"
-append "| 3 Doctor | accept visit, initial consultation, diagnosis, AI suggestions, orders | VisitCase, diagnosis, confirmed exam/lab/treatment/prescription orders |"
-append "| 4 Medical Tech | sample/accept/start, AI preliminary report, final result | reviewed AI report and final result |"
-append "| 5 Treatment | accept/start/complete and correction/manual-review boundary | completed treatment record |"
-append "| 6 Billing | medical-tech/treatment/prescription payment, refund/invoice/settlement | payment facts, invoice, settlement lock |"
-append "| 7 Prescription/Pharmacy | prescription AI review, confirm, pay, prepare, dispense, return boundary | PrescriptionPaidEvent and DispenseCompletedEvent |"
-append "| 8 Medical Record | AI draft, doctor save, completeness check, archive | formal record and CaseArchivedEvent |"
-append "| 9 Notification/AI | /ws/notifications, pull fallback, SSE AI stream, RAG query | websocket/SSE boundaries and fallback transcript |"
+append "| Phase | Coverage | Evidence mode |"
+append "|-------|----------|---------------|"
+append "| 1 Patient | register/login, pre-consultation, triage | P0 script captures patient token/session/triage or fails live |"
+append "| 2 Registration | create registration, charge bill, payment, waiting queue | P0 script captures registration/charge bill/queue ticket or fails live |"
+append "| 3 Doctor | accept visit, initial consultation, diagnosis, AI suggestions, orders | P0 script captures visit case and order results or fails live |"
+append "| 4 Medical Tech | task lookup, accept/start, AI preliminary report, final result | P0 script executes generated task or fails with missing event prerequisite |"
+append "| 5 Treatment | task lookup, accept/start/complete and manual-review boundary | P0 script executes generated task or fails with missing event prerequisite |"
+append "| 6 Billing | registration/prescription payment plus refund/invoice/settlement boundary | P0 script pays bills; exception script documents refund/settlement replay path |"
+append "| 7 Prescription/Pharmacy | prescription AI review, confirm, pay, prepare, dispense | P0 script executes order or fails with missing event prerequisite |"
+append "| 8 Medical Record | AI draft, doctor save, completeness check, archive | P0 script saves record and archives case or fails live |"
+append "| 9 Notification/AI | /ws/notifications, pull fallback, SSE AI stream, RAG query | P0 script probes pull/SSE; demo/exception scripts document websocket fallback |"
 
 append ""
-append "## Result"
+append "## Automation Runs"
 append ""
+
 if [[ "$MODE" == "mock" ]]; then
-  append "MOCK_PASS: scenario transcript generated without requiring running services."
-else
-  append "GENERATED: inspect service health statuses above; use MODE=mock for offline demonstration transcript."
+  append "Running P0 in mock mode to generate offline material. This is not a live E2E pass."
+  P0_OUTPUT="$(MODE=mock OUT_DIR="$OUT_DIR" GATEWAY_URL="$GATEWAY_URL" "$ROOT_DIR/scripts/p0_acceptance.sh")"
+  append "- $P0_OUTPUT"
+  append "MOCK_MATERIAL_GENERATED: full-flow transcript generated for demonstration without running services."
+  echo "FULL_FLOW_ACCEPTANCE_LOG=$LOG_FILE"
+  exit 0
 fi
 
+if [[ "$MODE" == "auto" ]]; then
+  gateway_status="$(curl -s -o /dev/null -w "%{http_code}" "$GATEWAY_URL/actuator/health" || true)"
+  if [[ "$gateway_status" == "000" ]]; then
+    append "Gateway is unavailable; switching to mock material mode because MODE=auto."
+    P0_OUTPUT="$(MODE=mock OUT_DIR="$OUT_DIR" GATEWAY_URL="$GATEWAY_URL" "$ROOT_DIR/scripts/p0_acceptance.sh")"
+    append "- $P0_OUTPUT"
+    append "MOCK_MATERIAL_GENERATED: full-flow transcript generated for demonstration without running services."
+    echo "FULL_FLOW_ACCEPTANCE_LOG=$LOG_FILE"
+    exit 0
+  fi
+fi
+
+append "Running P0 in strict live mode. Any missing token, ID, generated task, notification, or AI stream assertion fails this full-flow script."
+set +e
+P0_OUTPUT="$(MODE=live STRICT_LIVE=1 OUT_DIR="$OUT_DIR" GATEWAY_URL="$GATEWAY_URL" "$ROOT_DIR/scripts/p0_acceptance.sh" 2>&1)"
+P0_STATUS=$?
+set -e
+append '```'
+append "$P0_OUTPUT"
+append '```'
+
+if [[ "$P0_STATUS" -eq 0 ]]; then
+  append ""
+  append "LIVE_E2E_ASSERTION_PASS: P0 live business assertions passed; full-flow notification/AI boundaries were exercised by P0."
+  echo "FULL_FLOW_ACCEPTANCE_LOG=$LOG_FILE"
+  exit 0
+fi
+
+append ""
+append "LIVE_E2E_ASSERTION_FAIL: P0 live business assertions failed. The full-flow script does not downgrade this to pass; inspect the P0 log path above for the failed prerequisite or API assertion."
 echo "FULL_FLOW_ACCEPTANCE_LOG=$LOG_FILE"
+exit "$P0_STATUS"

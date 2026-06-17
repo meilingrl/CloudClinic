@@ -4,8 +4,8 @@
 
 R23 不新增业务服务，而是补齐最终交付所需的自动化、部署和答辩材料。考虑到 15 个后端服务全量启动依赖较重，验收脚本采用两层能力：
 
-- live 模式：探测网关、服务健康和关键入口，记录真实 HTTP 状态。
-- mock 模式：生成确定性的 P0/完整流程验收 transcript，用于后端未全量启动时的答辩演示。
+- live 模式：探测网关并真实调用业务 API，捕获 token、sessionId、registrationId、chargeBillId、queueTicketId、visitCaseId、prescriptionId、recordId 等关键 ID；任一必要业务断言失败时退出非零并记录 `LIVE_E2E_ASSERTION_FAIL`。
+- mock 模式：生成确定性的 P0/完整流程验收 transcript，用于后端未全量启动时的答辩演示，明确标记为 `MOCK_MATERIAL_GENERATED`，不等价于 live E2E 验收通过。
 
 该策略与 R22 前端真实 API + mock fallback 的边界一致。
 
@@ -32,7 +32,7 @@ P0 脚本覆盖：
 4. 医技/处置/药房/收费/归档。
 5. 通知 WebSocket、通知补拉、AI mock/SSE/RAG 边界。
 
-完整流程脚本在 P0 之外补充退款、发票、日结、退药、AI 排班、知识库、运维事件等完整交付能力。
+完整流程脚本以 P0 严格 live 断言为基础，补充服务健康矩阵、通知/WebSocket 和 AI/SSE 边界说明；退款、发票、日结、退药、AI 排班、知识库、运维事件由异常场景与答辩材料提供可复现说明。
 
 ## 部署边界
 

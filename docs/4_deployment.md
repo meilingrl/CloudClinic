@@ -26,6 +26,15 @@ MODE=mock ./scripts/p0_acceptance.sh
 MODE=mock ./scripts/full_flow_acceptance.sh
 ```
 
+Mock mode only generates deterministic demonstration material. It is not a live E2E business pass. To perform strict live acceptance, start the gateway and required services, then run:
+
+```bash
+MODE=live ./scripts/p0_acceptance.sh
+MODE=live ./scripts/full_flow_acceptance.sh
+```
+
+Live mode captures tokens and business IDs, calls the implemented APIs in sequence, and exits non-zero when a required assertion fails or when generated downstream tasks are missing because seed data, payment events, or outbox consumption are not ready.
+
 ## URLs
 
 | Component | URL |
@@ -55,4 +64,4 @@ MODE=mock ./scripts/full_flow_acceptance.sh
 ./scripts/exception_scenarios.sh
 ```
 
-Mock mode generates deterministic acceptance transcripts under `deliverables/` and documents the same business path used by the frontend fallback.
+Mock mode generates deterministic acceptance transcripts under `deliverables/` and documents the same business path used by the frontend fallback. It should be reported as `MOCK_MATERIAL_GENERATED`; only `LIVE_E2E_ASSERTION_PASS` from the scripts represents business automation acceptance.
