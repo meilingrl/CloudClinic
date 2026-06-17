@@ -1,0 +1,211 @@
+package com.neusoft.cloudclinic.prescription.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.prescription.domain.Prescription;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionAiReviewRecord;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionAiReviewStatus;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionItem;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentReadModel;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentStatus;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionStatus;
+import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.prescription.dto.ConfirmPrescriptionRequest;
+import com.neusoft.cloudclinic.prescription.dto.CreateAiReviewRequest;
+import com.neusoft.cloudclinic.prescription.dto.CreatePrescriptionDraftRequest;
+import com.neusoft.cloudclinic.prescription.dto.PrescriptionItemRequest;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionAiReviewRecordRepository;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionItemRepository;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionPaymentReadModelRepository;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionRepository;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+class PrescriptionApplicationServiceTest {
+
+    private final PrescriptionRepository prescriptionRepository = mock(PrescriptionRepository.class);
+    private final PrescriptionItemRepository itemRepository = mock(PrescriptionItemRepository.class);
+    private final PrescriptionAiReviewRecordRepository aiReviewRecordRepository = mock(PrescriptionAiReviewRecordRepository.class);
+    private final PrescriptionPaymentReadModelRepository paymentReadModelRepository = mock(PrescriptionPaymentReadModelRepository.class);
+    private final PrescriptionOutboxEventPublisher outboxEventPublisher = mock(PrescriptionOutboxEventPublisher.class);
+    private final PrescriptionApplicationService service = new PrescriptionApplicationService(
+            prescriptionRepository, itemRepository, aiReviewRecordRepository, paymentReadModelRepository,
+            outboxEventPublisher);
+
+    @Test
+    void createDraftPersistsItemsAndTotals() {
+        when(prescriptionRepository.save(any(Prescription.class))).thenAnswer(invocation -> {
+            Prescription saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 101L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+        when(itemRepository.saveAll(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(itemRepository.findByPrescriptionIdOrderByIdAsc(101L)).thenReturn(List.of(item(1L, 101L)));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.empty());
+
+        var response = service.createDraft(staffUser(), draftRequest());
+
+        assertThat(response.status()).isEqualTo(PrescriptionStatus.DRAFT);
+        assertThat(response.totalAmount()).isEqualByComparingTo("28.00");
+        assertThat(response.items()).hasSize(1);
+        verify(prescriptionRepository).save(any(Prescription.class));
+        verify(itemRepository).saveAll(any());
+    }
+
+    @Test
+    void createOrUpdateAiReviewProducesReadyRecordAndSupportsCheckCompatibility() {
+        Prescription prescription = prescription(101L, 0L, PrescriptionStatus.DRAFT);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(aiReviewRecordRepository.findByPrescriptionIdOrderByReviewedAtDesc(101L)).thenReturn(List.of());
+        when(aiReviewRecordRepository.save(any(PrescriptionAiReviewRecord.class))).thenAnswer(invocation -> {
+            PrescriptionAiReviewRecord saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 201L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var review = service.createOrUpdateAiReview(101L, new CreateAiReviewRequest(101L, null, "LOW",
+                "可确认", "无相互作用", "{}"));
+
+        assertThat(review.reviewStatus()).isEqualTo(PrescriptionAiReviewStatus.READY_FOR_CONFIRM);
+        assertThat(review.prescriptionId()).isEqualTo(101L);
+    }
+
+    @Test
+    void confirmRequiresMatchedReadyReview() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.DRAFT);
+        PrescriptionAiReviewRecord record = reviewRecord(201L, 101L, 1L, PrescriptionAiReviewStatus.READY_FOR_CONFIRM);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(aiReviewRecordRepository.findById(201L)).thenReturn(Optional.of(record));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.empty());
+        when(paymentReadModelRepository.save(any(PrescriptionPaymentReadModel.class))).thenAnswer(invocation -> {
+            PrescriptionPaymentReadModel saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 301L);
+            return saved;
+        });
+
+        var confirmed = service.confirm(101L, new ConfirmPrescriptionRequest(201L));
+
+        assertThat(confirmed.status()).isEqualTo(PrescriptionStatus.CONFIRMED);
+        assertThat(record.getReviewStatus()).isEqualTo(PrescriptionAiReviewStatus.CONFIRMED_BOUND);
+        verify(outboxEventPublisher).publish(eq("PrescriptionConfirmedEvent"), eq("Prescription"), eq(101L),
+                eq(1L), eq("prescription.confirmed.v1"), anyMap());
+    }
+
+    @Test
+    void confirmRejectsMissingOrMismatchedReview() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.DRAFT);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(aiReviewRecordRepository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.confirm(101L, new ConfirmPrescriptionRequest(999L)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("AI_REVIEW_REQUIRED");
+    }
+
+    @Test
+    void withdrawRejectsConfirmedPrescription() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.CONFIRMED);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+
+        assertThatThrownBy(() -> service.withdraw(101L)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void applyPaymentSucceededUpdatesReadModelAndPublishesPaidEvent() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.CONFIRMED);
+        PrescriptionPaymentReadModel payment = new PrescriptionPaymentReadModel();
+        ReflectionTestUtils.setField(payment, "id", 301L);
+        payment.setPrescriptionId(101L);
+        payment.setPaymentStatus(PrescriptionPaymentStatus.UNPAID);
+
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(paymentReadModelRepository.findByPaymentRecordId(820101L)).thenReturn(Optional.of(payment));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.of(payment));
+
+        var paid = service.applyPaymentSucceeded(new ApplyPaymentSucceededEventRequest("evt", 820101L, 810101L,
+                "PRESCRIPTION", 101L, 1001L, new BigDecimal("28.00"), LocalDateTime.now()));
+
+        assertThat(paid.status()).isEqualTo(PrescriptionStatus.PAID);
+        assertThat(payment.getPaymentStatus()).isEqualTo(PrescriptionPaymentStatus.PAID);
+        verify(outboxEventPublisher).publish(eq("PrescriptionPaidEvent"), eq("Prescription"), eq(101L),
+                eq(1L), eq("prescription.paid.v1"), anyMap());
+    }
+
+    @Test
+    void applyPaymentSucceededRejectsWrongBusinessType() {
+        assertThatThrownBy(() -> service.applyPaymentSucceeded(new ApplyPaymentSucceededEventRequest("evt", 820101L,
+                810101L, "TREATMENT", 101L, 1001L, BigDecimal.TEN, LocalDateTime.now())))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void listMineRequiresPatientIdentity() {
+        assertThatThrownBy(() -> service.listMine(null)).isInstanceOf(BusinessException.class);
+    }
+
+    private CreatePrescriptionDraftRequest draftRequest() {
+        return new CreatePrescriptionDraftRequest(90011L, 80001L, 70001L, 1001L, 12L,
+                "上呼吸道感染", 501L, List.of(new PrescriptionItemRequest(6101L, "阿莫西林胶囊",
+                "0.5g", "口服", "每日三次", 3, 2, new BigDecimal("14.00"), "饭后服用")));
+    }
+
+    private Prescription prescription(Long id, Long version, PrescriptionStatus status) {
+        Prescription prescription = new Prescription();
+        ReflectionTestUtils.setField(prescription, "id", id);
+        ReflectionTestUtils.setField(prescription, "version", version);
+        prescription.setPrescriptionNo("RX" + id);
+        prescription.setStatus(status);
+        prescription.setVisitCaseId(80001L);
+        prescription.setPatientId(1001L);
+        prescription.setTotalAmount(new BigDecimal("28.00"));
+        prescription.setMedicalOrderId(90011L);
+        prescription.setRegistrationId(70001L);
+        return prescription;
+    }
+
+    private PrescriptionAiReviewRecord reviewRecord(Long id, Long prescriptionId, Long version,
+            PrescriptionAiReviewStatus status) {
+        PrescriptionAiReviewRecord record = new PrescriptionAiReviewRecord();
+        ReflectionTestUtils.setField(record, "id", id);
+        ReflectionTestUtils.setField(record, "version", 0L);
+        record.setPrescriptionId(prescriptionId);
+        record.setPrescriptionVersion(version);
+        record.setReviewStatus(status);
+        record.setReviewedAt(LocalDateTime.now());
+        return record;
+    }
+
+    private PrescriptionItem item(Long id, Long prescriptionId) {
+        PrescriptionItem item = new PrescriptionItem();
+        ReflectionTestUtils.setField(item, "id", id);
+        item.setPrescriptionId(prescriptionId);
+        item.setDrugName("阿莫西林胶囊");
+        item.setQuantity(2);
+        item.setUnitPrice(new BigDecimal("14.00"));
+        item.setAmount(new BigDecimal("28.00"));
+        return item;
+    }
+
+    private CurrentUserInfo staffUser() {
+        return new CurrentUserInfo(2L, "PRESCRIPTION", Set.of("PRESCRIPTION"), null,
+                301L, 12L, 21L, "default", 1L, 1L);
+    }
+}

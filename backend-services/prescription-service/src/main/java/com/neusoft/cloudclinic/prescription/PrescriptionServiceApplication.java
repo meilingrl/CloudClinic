@@ -1,0 +1,22 @@
+package com.neusoft.cloudclinic.prescription;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+
+@SpringBootApplication(scanBasePackages = "com.neusoft.cloudclinic")
+@EntityScan({
+        "com.neusoft.cloudclinic.prescription.domain",
+        "com.neusoft.cloudclinic.common.domain"
+})
+@EnableJpaRepositories({
+        "com.neusoft.cloudclinic.prescription.repository",
+        "com.neusoft.cloudclinic.common.repository"
+})
+public class PrescriptionServiceApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(PrescriptionServiceApplication.class, args);
+    }
+}

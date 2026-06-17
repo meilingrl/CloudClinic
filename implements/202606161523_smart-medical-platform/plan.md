@@ -135,14 +135,16 @@
 
 ---
 
-## R14 NEW prescription-service 骨架 + 处方 + AI审核
+## R14 PASSED prescription-service 骨架 + 处方 + AI审核
 
 任务：创建prescription-service（8108），实现处方草稿、AI审核记录、处方确认、撤回、支付读模型。处方确认前必须有匹配版本的PrescriptionAiReviewRecord(reviewStatus=READY_FOR_CONFIRM)。含兼容入口POST /api/prescription/create、POST /api/prescription/check。
 预期文件路径：`backend-services/prescription-service/`
 
 选择理由：P0要求AI审核+处方确认。处方支付后发布PrescriptionPaidEvent驱动药房。依赖R11 outpatient-service（诊断）和R9 billing-service。
 
-上下文：处方模板归属catalog-service。PrescriptionPaidEvent是药房创建待发药唯一入口。
+结果：`prescription-service` 已作为 Maven 子模块接入，完成处方草稿、处方明细、AI 审核记录、处方确认、撤回、支付读模型、兼容入口、内部支付成功 apply、Flyway schema/seed、Knife4j、health、JWT 当前用户解析、service-token guard 和 Outbox/Inbox 基础表。确认处方强制校验当前版本匹配且 `reviewStatus=READY_FOR_CONFIRM` 的 `PrescriptionAiReviewRecord`，确认后审核记录进入 `CONFIRMED_BOUND`；处方支付成功 apply 后写入 `PrescriptionPaidEvent`。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v14.md` 记录 `mvn -pl prescription-service -am test -DskipITs` 通过，`prescription-service` 12 通过、0 失败。
+上下文：处方模板归属catalog-service。PrescriptionPaidEvent是药房创建待发药唯一入口。R14 已完成后，下一轮从 `R15 NEW pharmacy-service 骨架 + 发药` 继续。
 
 ---
 

@@ -29,6 +29,7 @@
         <module>outpatient-service</module>
         <module>medical-tech-service</module>
         <module>treatment-service</module>
+        <module>prescription-service</module>
         <module>notification-service</module>
         <module>api-gateway</module>
     </modules>

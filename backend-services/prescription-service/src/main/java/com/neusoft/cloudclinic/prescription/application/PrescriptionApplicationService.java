@@ -1,0 +1,323 @@
+package com.neusoft.cloudclinic.prescription.application;
+
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.prescription.domain.Prescription;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionAiReviewRecord;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionAiReviewStatus;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionItem;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentReadModel;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentStatus;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionStatus;
+import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.prescription.dto.ConfirmPrescriptionRequest;
+import com.neusoft.cloudclinic.prescription.dto.CreateAiReviewRequest;
+import com.neusoft.cloudclinic.prescription.dto.CreatePrescriptionDraftRequest;
+import com.neusoft.cloudclinic.prescription.dto.PrescriptionAiReviewResponse;
+import com.neusoft.cloudclinic.prescription.dto.PrescriptionItemRequest;
+import com.neusoft.cloudclinic.prescription.dto.PrescriptionItemResponse;
+import com.neusoft.cloudclinic.prescription.dto.PrescriptionPaymentResponse;
+import com.neusoft.cloudclinic.prescription.dto.PrescriptionResponse;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionAiReviewRecordRepository;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionItemRepository;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionPaymentReadModelRepository;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionRepository;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class PrescriptionApplicationService {
+
+    private static final String BUSINESS_TYPE = "PRESCRIPTION";
+
+    private final PrescriptionRepository prescriptionRepository;
+    private final PrescriptionItemRepository itemRepository;
+    private final PrescriptionAiReviewRecordRepository aiReviewRecordRepository;
+    private final PrescriptionPaymentReadModelRepository paymentReadModelRepository;
+    private final PrescriptionOutboxEventPublisher outboxEventPublisher;
+
+    public PrescriptionApplicationService(PrescriptionRepository prescriptionRepository,
+            PrescriptionItemRepository itemRepository,
+            PrescriptionAiReviewRecordRepository aiReviewRecordRepository,
+            PrescriptionPaymentReadModelRepository paymentReadModelRepository,
+            PrescriptionOutboxEventPublisher outboxEventPublisher) {
+        this.prescriptionRepository = prescriptionRepository;
+        this.itemRepository = itemRepository;
+        this.aiReviewRecordRepository = aiReviewRecordRepository;
+        this.paymentReadModelRepository = paymentReadModelRepository;
+        this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    @Transactional
+    public PrescriptionResponse createDraft(CurrentUserInfo currentUser, CreatePrescriptionDraftRequest request) {
+        Prescription prescription = new Prescription();
+        prescription.setPrescriptionNo("RX" + UUID.randomUUID().toString().replace("-", "").substring(0, 22));
+        prescription.setStatus(PrescriptionStatus.DRAFT);
+        prescription.setMedicalOrderId(request.medicalOrderId());
+        prescription.setVisitCaseId(request.visitCaseId());
+        prescription.setRegistrationId(request.registrationId());
+        prescription.setPatientId(request.patientId());
+        prescription.setDoctorStaffId(staffId(currentUser));
+        prescription.setDepartmentId(request.departmentId() == null ? departmentId(currentUser) : request.departmentId());
+        prescription.setDiagnosisSummary(request.diagnosisSummary());
+        prescription.setTemplateId(request.templateId());
+        prescription.setTotalAmount(totalAmount(request.items()));
+        prescriptionRepository.save(prescription);
+
+        List<PrescriptionItem> items = request.items().stream()
+                .map(item -> toItem(prescription.getId(), item))
+                .toList();
+        itemRepository.saveAll(items);
+        return toResponse(prescription, items);
+    }
+
+    @Transactional(readOnly = true)
+    public PrescriptionResponse getPrescription(Long prescriptionId) {
+        return toResponse(requirePrescription(prescriptionId), items(prescriptionId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<PrescriptionResponse> listMine(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return prescriptionRepository.findByPatientIdOrderByCreatedAtDesc(currentUser.getPatientId()).stream()
+                .map(prescription -> toResponse(prescription, items(prescription.getId())))
+                .toList();
+    }
+
+    @Transactional
+    public PrescriptionAiReviewResponse createOrUpdateAiReview(Long prescriptionId, CreateAiReviewRequest request) {
+        if (prescriptionId == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "prescriptionId is required");
+        }
+        Prescription prescription = requirePrescription(prescriptionId);
+        requireStatus(prescription, PrescriptionStatus.DRAFT);
+        PrescriptionAiReviewRecord record = request.reviewRecordId() == null
+                ? createAiReviewRecord(prescription)
+                : aiReviewRecordRepository.findById(request.reviewRecordId())
+                        .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (!prescription.getId().equals(record.getPrescriptionId())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "review record does not belong to prescription");
+        }
+        if (!prescription.getVersion().equals(record.getPrescriptionVersion())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "AI_REVIEW_REQUIRED: prescription version changed");
+        }
+        record.setReviewStatus(PrescriptionAiReviewStatus.READY_FOR_CONFIRM);
+        record.setRiskLevel(blankToDefault(request.riskLevel(), "LOW"));
+        record.setMedicationSuggestions(blankToDefault(request.medicationSuggestions(), "AI审核通过，可由医生确认后使用。"));
+        record.setInteractionWarnings(blankToDefault(request.interactionWarnings(), "未发现明确药物相互作用风险。"));
+        record.setRawResult(request.rawResult());
+        record.setReviewedAt(LocalDateTime.now());
+        return toAiReviewResponse(record);
+    }
+
+    @Transactional
+    public PrescriptionResponse confirm(Long prescriptionId, ConfirmPrescriptionRequest request) {
+        Prescription prescription = requirePrescription(prescriptionId);
+        requireStatus(prescription, PrescriptionStatus.DRAFT);
+        PrescriptionAiReviewRecord record = aiReviewRecordRepository.findById(request.aiReviewRecordId())
+                .orElseThrow(() -> aiReviewRequired("missing ai review record"));
+        if (!prescription.getId().equals(record.getPrescriptionId())
+                || record.getReviewStatus() != PrescriptionAiReviewStatus.READY_FOR_CONFIRM
+                || !prescription.getVersion().equals(record.getPrescriptionVersion())) {
+            throw aiReviewRequired("review record is not READY_FOR_CONFIRM for current prescription version");
+        }
+
+        prescription.setStatus(PrescriptionStatus.CONFIRMED);
+        prescription.setConfirmedAt(LocalDateTime.now());
+        prescription.setConfirmedAiReviewId(record.getId());
+        record.setReviewStatus(PrescriptionAiReviewStatus.CONFIRMED_BOUND);
+        record.setBoundAt(prescription.getConfirmedAt());
+
+        PrescriptionPaymentReadModel payment = paymentReadModelRepository.findByPrescriptionId(prescriptionId)
+                .orElseGet(() -> createUnpaidPaymentReadModel(prescriptionId));
+        publishPrescriptionConfirmed(prescription, items(prescriptionId), payment);
+        return toResponse(prescription, items(prescriptionId));
+    }
+
+    @Transactional
+    public PrescriptionResponse withdraw(Long prescriptionId) {
+        Prescription prescription = requirePrescription(prescriptionId);
+        requireStatus(prescription, PrescriptionStatus.DRAFT);
+        prescription.setStatus(PrescriptionStatus.WITHDRAWN);
+        prescription.setWithdrawnAt(LocalDateTime.now());
+        aiReviewRecordRepository.findByPrescriptionIdOrderByReviewedAtDesc(prescriptionId).stream()
+                .filter(record -> record.getReviewStatus() == PrescriptionAiReviewStatus.READY_FOR_CONFIRM)
+                .forEach(record -> record.setReviewStatus(PrescriptionAiReviewStatus.SUPERSEDED));
+        return toResponse(prescription, items(prescriptionId));
+    }
+
+    @Transactional
+    public PrescriptionResponse applyPaymentSucceeded(ApplyPaymentSucceededEventRequest request) {
+        if (!BUSINESS_TYPE.equals(request.businessType())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported prescription payment type");
+        }
+        Prescription prescription = requirePrescription(request.businessId());
+        if (prescription.getStatus() == PrescriptionStatus.PAID) {
+            return toResponse(prescription, items(prescription.getId()));
+        }
+        requireStatus(prescription, PrescriptionStatus.CONFIRMED);
+
+        PrescriptionPaymentReadModel payment = paymentReadModelRepository.findByPaymentRecordId(request.paymentRecordId())
+                .or(() -> paymentReadModelRepository.findByChargeBillId(request.chargeBillId()))
+                .or(() -> paymentReadModelRepository.findByPrescriptionId(prescription.getId()))
+                .orElseGet(() -> createUnpaidPaymentReadModel(prescription.getId()));
+        payment.setChargeBillId(request.chargeBillId());
+        payment.setPaymentRecordId(request.paymentRecordId());
+        payment.setPaymentStatus(PrescriptionPaymentStatus.PAID);
+        payment.setPaidAmount(request.paidAmount() == null ? prescription.getTotalAmount() : request.paidAmount());
+        payment.setPaidAt(request.paidAt() == null ? LocalDateTime.now() : request.paidAt());
+
+        prescription.setStatus(PrescriptionStatus.PAID);
+        prescription.setChargeBillId(request.chargeBillId());
+        prescription.setPaidAt(payment.getPaidAt());
+        publishPrescriptionPaid(prescription, payment, items(prescription.getId()));
+        return toResponse(prescription, items(prescription.getId()));
+    }
+
+    private PrescriptionAiReviewRecord createAiReviewRecord(Prescription prescription) {
+        aiReviewRecordRepository.findByPrescriptionIdOrderByReviewedAtDesc(prescription.getId()).stream()
+                .filter(record -> record.getReviewStatus() == PrescriptionAiReviewStatus.READY_FOR_CONFIRM)
+                .forEach(record -> record.setReviewStatus(PrescriptionAiReviewStatus.SUPERSEDED));
+        PrescriptionAiReviewRecord record = new PrescriptionAiReviewRecord();
+        record.setPrescriptionId(prescription.getId());
+        record.setPrescriptionVersion(prescription.getVersion());
+        record.setReviewedAt(LocalDateTime.now());
+        return aiReviewRecordRepository.save(record);
+    }
+
+    private PrescriptionPaymentReadModel createUnpaidPaymentReadModel(Long prescriptionId) {
+        PrescriptionPaymentReadModel payment = new PrescriptionPaymentReadModel();
+        payment.setPrescriptionId(prescriptionId);
+        payment.setPaymentStatus(PrescriptionPaymentStatus.UNPAID);
+        return paymentReadModelRepository.save(payment);
+    }
+
+    private Prescription requirePrescription(Long prescriptionId) {
+        return prescriptionRepository.findById(prescriptionId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private void requireStatus(Prescription prescription, PrescriptionStatus expected) {
+        if (prescription.getStatus() != expected) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private BusinessException aiReviewRequired(String detail) {
+        return new BusinessException(ErrorCode.STATE_CONFLICT, "AI_REVIEW_REQUIRED: " + detail);
+    }
+
+    private BigDecimal totalAmount(List<PrescriptionItemRequest> items) {
+        return items.stream()
+                .map(item -> item.unitPrice().multiply(BigDecimal.valueOf(item.quantity())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private PrescriptionItem toItem(Long prescriptionId, PrescriptionItemRequest request) {
+        PrescriptionItem item = new PrescriptionItem();
+        item.setPrescriptionId(prescriptionId);
+        item.setDrugId(request.drugId());
+        item.setDrugName(request.drugName());
+        item.setDosage(request.dosage());
+        item.setUsageMethod(request.usageMethod());
+        item.setFrequency(request.frequency());
+        item.setDurationDays(request.durationDays());
+        item.setQuantity(request.quantity());
+        item.setUnitPrice(request.unitPrice());
+        item.setAmount(request.unitPrice().multiply(BigDecimal.valueOf(request.quantity())));
+        item.setRemarks(request.remarks());
+        return item;
+    }
+
+    private List<PrescriptionItem> items(Long prescriptionId) {
+        return itemRepository.findByPrescriptionIdOrderByIdAsc(prescriptionId);
+    }
+
+    private Long staffId(CurrentUserInfo currentUser) {
+        return currentUser == null ? null : currentUser.getStaffId();
+    }
+
+    private Long departmentId(CurrentUserInfo currentUser) {
+        return currentUser == null ? null : currentUser.getDepartmentId();
+    }
+
+    private String blankToDefault(String value, String defaultValue) {
+        return value == null || value.isBlank() ? defaultValue : value;
+    }
+
+    private void publishPrescriptionConfirmed(Prescription prescription, List<PrescriptionItem> items,
+            PrescriptionPaymentReadModel payment) {
+        Map<String, Object> payload = prescriptionPayload(prescription, items);
+        payload.put("paymentReadModelId", payment.getId());
+        payload.put("billingBusinessType", BUSINESS_TYPE);
+        outboxEventPublisher.publish("PrescriptionConfirmedEvent", "Prescription", prescription.getId(),
+                prescription.getVersion(), "prescription.confirmed.v1", payload);
+    }
+
+    private void publishPrescriptionPaid(Prescription prescription, PrescriptionPaymentReadModel payment,
+            List<PrescriptionItem> items) {
+        Map<String, Object> payload = prescriptionPayload(prescription, items);
+        payload.put("chargeBillId", payment.getChargeBillId());
+        payload.put("paymentRecordId", payment.getPaymentRecordId());
+        payload.put("paidAmount", payment.getPaidAmount());
+        payload.put("paidAt", payment.getPaidAt().toString());
+        outboxEventPublisher.publish("PrescriptionPaidEvent", "Prescription", prescription.getId(),
+                prescription.getVersion(), "prescription.paid.v1", payload);
+    }
+
+    private Map<String, Object> prescriptionPayload(Prescription prescription, List<PrescriptionItem> items) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("prescriptionId", prescription.getId());
+        payload.put("prescriptionNo", prescription.getPrescriptionNo());
+        payload.put("medicalOrderId", prescription.getMedicalOrderId());
+        payload.put("visitCaseId", prescription.getVisitCaseId());
+        payload.put("registrationId", prescription.getRegistrationId());
+        payload.put("patientId", prescription.getPatientId());
+        payload.put("doctorStaffId", prescription.getDoctorStaffId());
+        payload.put("departmentId", prescription.getDepartmentId());
+        payload.put("totalAmount", prescription.getTotalAmount());
+        payload.put("confirmedAiReviewId", prescription.getConfirmedAiReviewId());
+        payload.put("items", items.stream().map(this::toItemResponse).toList());
+        return payload;
+    }
+
+    private PrescriptionResponse toResponse(Prescription prescription, List<PrescriptionItem> items) {
+        PrescriptionPaymentResponse payment = paymentReadModelRepository.findByPrescriptionId(prescription.getId())
+                .map(this::toPaymentResponse)
+                .orElse(null);
+        return new PrescriptionResponse(prescription.getId(), prescription.getPrescriptionNo(),
+                prescription.getStatus(), prescription.getMedicalOrderId(), prescription.getVisitCaseId(),
+                prescription.getRegistrationId(), prescription.getPatientId(), prescription.getDoctorStaffId(),
+                prescription.getDepartmentId(), prescription.getDiagnosisSummary(), prescription.getTemplateId(),
+                prescription.getTotalAmount(), prescription.getConfirmedAiReviewId(), prescription.getChargeBillId(),
+                prescription.getConfirmedAt(), prescription.getWithdrawnAt(), prescription.getPaidAt(),
+                prescription.getVersion(), items.stream().map(this::toItemResponse).toList(), payment);
+    }
+
+    private PrescriptionItemResponse toItemResponse(PrescriptionItem item) {
+        return new PrescriptionItemResponse(item.getId(), item.getDrugId(), item.getDrugName(), item.getDosage(),
+                item.getUsageMethod(), item.getFrequency(), item.getDurationDays(), item.getQuantity(),
+                item.getUnitPrice(), item.getAmount(), item.getRemarks());
+    }
+
+    private PrescriptionAiReviewResponse toAiReviewResponse(PrescriptionAiReviewRecord record) {
+        return new PrescriptionAiReviewResponse(record.getId(), record.getPrescriptionId(),
+                record.getPrescriptionVersion(), record.getReviewStatus(), record.getRiskLevel(),
+                record.getMedicationSuggestions(), record.getInteractionWarnings(), record.getRawResult(),
+                record.getReviewedAt(), record.getBoundAt(), record.getVersion());
+    }
+
+    private PrescriptionPaymentResponse toPaymentResponse(PrescriptionPaymentReadModel payment) {
+        return new PrescriptionPaymentResponse(payment.getId(), payment.getChargeBillId(),
+                payment.getPaymentRecordId(), payment.getPaymentStatus(), payment.getPaidAmount(), payment.getPaidAt());
+    }
+}
