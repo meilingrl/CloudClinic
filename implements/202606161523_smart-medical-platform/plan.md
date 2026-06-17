@@ -192,12 +192,16 @@
 
 ---
 
-## R18 NEW ops-service 骨架
+## R18 PASSED ops-service 骨架
 
 任务：创建ops-service（8114），聚合各服务Outbox/Inbox、死信、重放和跳过运维入口。不拥有业务事实，通过service token和内网运维端点聚合访问。
 预期文件路径：`backend-services/ops-service/`
 
 选择理由：运维能力是完整交付必做。依赖所有业务服务的Outbox/Inbox端点。
+
+结果：`ops-service` 已作为 Maven 子模块接入，完成 health、Knife4j、JWT 当前用户解析、内部 service-token guard、配置化服务列表、Outbox/Inbox/Dead-letter 聚合查询、replay/skip 命令透传与降级结果。服务不引入 JPA/Flyway，不直接访问业务 schema，不持有业务事实；仅通过配置目标服务列表、RestClient、service token 调用各服务后续补齐的内部运维端点。`api-gateway` 既有配置已包含 `/api/ops/**` route 和 OpenAPI 聚合，本轮未改动网关。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v18.md` 记录 `mvn -pl ops-service -am test -DskipITs` 通过，`ops-service` 10 通过、0 失败。
+上下文：R18 已完成后，下一轮从 `R19 NEW 退款、退药、发票、日结补齐` 继续。
 
 ---
 

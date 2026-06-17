@@ -33,6 +33,7 @@
         <module>pharmacy-service</module>
         <module>medical-record-service</module>
         <module>ai-service</module>
+        <module>ops-service</module>
         <module>notification-service</module>
         <module>api-gateway</module>
     </modules>
