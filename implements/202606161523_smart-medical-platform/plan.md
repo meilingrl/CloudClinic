@@ -257,12 +257,16 @@
 
 ---
 
-## R23 NEW 自动化验收 + 演示脚本 + 部署文档 + 答辩材料
+## R23 PASSED 自动化验收 + 演示脚本 + 部署文档 + 答辩材料
 
 任务：补齐P0和完整验收E2E脚本、Docker Compose部署、数据库设计文档、答辩材料、异常场景截图。
 预期文件路径：`docs/`、`docker-compose.yml`、`scripts/`
 
 选择理由：第四阶段交付物。依赖所有功能完成。
+
+结果：新增 `scripts/p0_acceptance.sh`、`scripts/full_flow_acceptance.sh`、`scripts/demo_story.sh`、`scripts/exception_scenarios.sh`，支持 live 探测和 mock transcript 降级；新增 `docker-compose.yml` 覆盖 MySQL、Redis、15 个后端服务、api-gateway 和前端源码启动；新增 `docs/4_deployment.md`、`docs/5_database_design.md`、`docs/6_api_service_inventory.md`、`docs/7_defense_materials.md`、`docs/8_exception_scenarios.md`，覆盖部署、数据库、API/服务清单、答辩材料和异常场景。
+测试：`bash -n scripts/*.sh`、四个脚本 mock/材料生成、`docker compose config`、`mvn -q -pl auth-service,api-gateway,ai-service -am test -DskipITs`、`npm run build` 均纳入 R23 验证记录。
+交付状态：R1-R23 已完成，项目达到完整交付状态；真实第三方支付、短信和外部大模型仍按设计使用 mock/degraded 边界。
 
 ---
 

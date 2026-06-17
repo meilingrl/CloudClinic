@@ -1,0 +1,178 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    ports:
+      - "3306:3306"
+    command: ["mysqld", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - mysql-data:/var/lib/mysql
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  auth-service:
+    <<: &maven-service
+      image: maven:3.9.9-eclipse-temurin-21
+      working_dir: /workspace/backend-services
+      volumes:
+        - .:/workspace
+        - maven-cache:/root/.m2
+      depends_on:
+        mysql:
+          condition: service_healthy
+      environment: &common-env
+        MYSQL_USERNAME: root
+        MYSQL_PASSWORD: root
+        JWT_SIGNING_SECRET: cloudclinic-jwt-signing-secret-must-be-at-least-32-bytes
+        CLOUDCLINIC_JWT_SIGNING_SECRET: cloudclinic-jwt-signing-secret-must-be-at-least-32-bytes
+        SERVICE_TOKEN_SECRET: cloudclinic-service-token-secret-must-be-at-least-32-bytes
+        CLOUDCLINIC_SERVICE_TOKEN_SECRET: cloudclinic-service-token-secret-must-be-at-least-32-bytes
+    command: ["mvn", "-pl", "auth-service", "-am", "spring-boot:run", "-DskipTests"]
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_auth?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    ports:
+      - "8101:8101"
+
+  catalog-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_catalog?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+      AUTH_SERVICE_BASE_URL: http://auth-service:8101
+    command: ["mvn", "-pl", "catalog-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8102:8102"]
+
+  patient-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_patient?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+      CLOUDCLINIC_PATIENT_AUTH_BASE_URL: http://auth-service:8101
+      CLOUDCLINIC_PATIENT_CATALOG_BASE_URL: http://catalog-service:8102
+      CLOUDCLINIC_PATIENT_AI_BASE_URL: http://ai-service:8112
+    command: ["mvn", "-pl", "patient-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8103:8103"]
+
+  registration-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_registration?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+      CLOUDCLINIC_REGISTRATION_BILLING_BASE_URL: http://billing-service:8109
+      CLOUDCLINIC_REGISTRATION_PATIENT_BASE_URL: http://patient-service:8103
+    command: ["mvn", "-pl", "registration-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8104:8104"]
+
+  outpatient-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_outpatient?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "outpatient-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8105:8105"]
+
+  medical-tech-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_medical_tech?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "medical-tech-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8106:8106"]
+
+  treatment-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_treatment?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "treatment-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8107:8107"]
+
+  prescription-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_prescription?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "prescription-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8108:8108"]
+
+  billing-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_billing?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "billing-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8109:8109"]
+
+  pharmacy-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_pharmacy?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "pharmacy-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8110:8110"]
+
+  medical-record-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_medical_record?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "medical-record-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8111:8111"]
+
+  ai-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_ai?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    command: ["mvn", "-pl", "ai-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8112:8112"]
+
+  notification-service:
+    <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_notification?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    command: ["mvn", "-pl", "notification-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8113:8113"]
+
+  ops-service:
+    <<: *maven-service
+    command: ["mvn", "-pl", "ops-service", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8114:8114"]
+
+  api-gateway:
+    <<: *maven-service
+    command: ["mvn", "-pl", "api-gateway", "-am", "spring-boot:run", "-DskipTests"]
+    ports: ["8080:8080"]
+
+  frontend:
+    image: node:22-alpine
+    working_dir: /workspace/frontend
+    volumes:
+      - .:/workspace
+    environment:
+      VITE_API_BASE_URL: http://localhost:8080
+    command: ["sh", "-c", "npm install && npm run dev -- --host 0.0.0.0 --port 5173"]
+    ports:
+      - "5173:5173"
+
+volumes:
+  mysql-data:
+  maven-cache:
