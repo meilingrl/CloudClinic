@@ -1,0 +1,210 @@
+package com.neusoft.cloudclinic.treatment.application;
+
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecord;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentTask;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskStatus;
+import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskType;
+import com.neusoft.cloudclinic.treatment.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.treatment.dto.CompleteTaskRequest;
+import com.neusoft.cloudclinic.treatment.dto.CreateTreatmentExecutionRecordRequest;
+import com.neusoft.cloudclinic.treatment.dto.TreatmentExecutionRecordResponse;
+import com.neusoft.cloudclinic.treatment.dto.TreatmentTaskResponse;
+import com.neusoft.cloudclinic.treatment.repository.TreatmentExecutionRecordRepository;
+import com.neusoft.cloudclinic.treatment.repository.TreatmentTaskRepository;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class TreatmentApplicationService {
+
+    private final TreatmentTaskRepository taskRepository;
+    private final TreatmentExecutionRecordRepository recordRepository;
+    private final TreatmentOutboxEventPublisher outboxEventPublisher;
+
+    public TreatmentApplicationService(TreatmentTaskRepository taskRepository,
+            TreatmentExecutionRecordRepository recordRepository,
+            TreatmentOutboxEventPublisher outboxEventPublisher) {
+        this.taskRepository = taskRepository;
+        this.recordRepository = recordRepository;
+        this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    @Transactional
+    public TreatmentTaskResponse applyPaymentSucceeded(ApplyPaymentSucceededEventRequest request) {
+        TreatmentTaskType taskType = parseSupportedType(request.businessType());
+        return taskRepository.findByPaymentRecordId(request.paymentRecordId())
+                .or(() -> taskRepository.findByChargeBillId(request.chargeBillId()))
+                .map(this::toTaskResponse)
+                .orElseGet(() -> createTask(request, taskType));
+    }
+
+    @Transactional(readOnly = true)
+    public TreatmentTaskResponse getTask(Long taskId) {
+        return toTaskResponse(requireTask(taskId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<TreatmentTaskResponse> listMine(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return taskRepository.findByPatientIdOrderByCreatedAtDesc(currentUser.getPatientId()).stream()
+                .map(this::toTaskResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<TreatmentTaskResponse> listByType(TreatmentTaskType taskType) {
+        return taskRepository.findByTaskTypeOrderByCreatedAtDesc(taskType).stream()
+                .map(this::toTaskResponse).toList();
+    }
+
+    @Transactional
+    public TreatmentTaskResponse accept(CurrentUserInfo currentUser, Long taskId) {
+        TreatmentTask task = requireTask(taskId);
+        requireStatus(task, TreatmentTaskStatus.CREATED);
+        task.setAcceptedAt(LocalDateTime.now());
+        task.setAcceptedByStaffId(staffId(currentUser));
+        task.setStatus(TreatmentTaskStatus.ACCEPTED);
+        return toTaskResponse(task);
+    }
+
+    @Transactional
+    public TreatmentTaskResponse start(CurrentUserInfo currentUser, Long taskId) {
+        TreatmentTask task = requireTask(taskId);
+        requireStatus(task, TreatmentTaskStatus.ACCEPTED);
+        task.setStartedAt(LocalDateTime.now());
+        task.setStartedByStaffId(staffId(currentUser));
+        task.setStatus(TreatmentTaskStatus.IN_PROGRESS);
+        return toTaskResponse(task);
+    }
+
+    @Transactional
+    public TreatmentTaskResponse complete(CurrentUserInfo currentUser, Long taskId, CompleteTaskRequest request) {
+        TreatmentTask task = requireTask(taskId);
+        requireStatus(task, TreatmentTaskStatus.IN_PROGRESS);
+        task.setCompletedAt(LocalDateTime.now());
+        task.setCompletedByStaffId(staffId(currentUser));
+        task.setExecutionSummary(request.executionSummary());
+        task.setStatus(TreatmentTaskStatus.COMPLETED);
+
+        TreatmentExecutionRecord record = new TreatmentExecutionRecord();
+        record.setTaskId(taskId);
+        record.setExecutionContent(request.executionSummary());
+        record.setMaterialsUsed(request.materialsUsed());
+        record.setOperatorStaffId(staffId(currentUser));
+        record.setRecordedAt(task.getCompletedAt());
+        recordRepository.save(record);
+
+        publishTreatmentCompleted(task, record);
+        return toTaskResponse(task);
+    }
+
+    @Transactional
+    public TreatmentExecutionRecordResponse createExecutionRecord(CurrentUserInfo currentUser, Long taskId,
+            CreateTreatmentExecutionRecordRequest request) {
+        TreatmentTask task = requireTask(taskId);
+        if (task.getStatus() != TreatmentTaskStatus.IN_PROGRESS && task.getStatus() != TreatmentTaskStatus.COMPLETED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        TreatmentExecutionRecord record = new TreatmentExecutionRecord();
+        record.setTaskId(taskId);
+        record.setExecutionContent(request.executionContent());
+        record.setMaterialsUsed(request.materialsUsed());
+        record.setOperatorStaffId(staffId(currentUser));
+        record.setRecordedAt(LocalDateTime.now());
+        recordRepository.save(record);
+        return toRecordResponse(record);
+    }
+
+    @Transactional(readOnly = true)
+    public List<TreatmentExecutionRecordResponse> listExecutionRecords(Long taskId) {
+        requireTask(taskId);
+        return recordRepository.findByTaskIdOrderByRecordedAtDesc(taskId).stream()
+                .map(this::toRecordResponse).toList();
+    }
+
+    private TreatmentTaskResponse createTask(ApplyPaymentSucceededEventRequest request,
+            TreatmentTaskType taskType) {
+        TreatmentTask task = new TreatmentTask();
+        task.setTaskNo("TR" + UUID.randomUUID().toString().replace("-", "").substring(0, 22));
+        task.setTaskType(taskType);
+        task.setStatus(TreatmentTaskStatus.CREATED);
+        task.setMedicalOrderId(request.medicalOrderId() == null ? request.businessId() : request.medicalOrderId());
+        task.setVisitCaseId(request.visitCaseId());
+        task.setRegistrationId(request.registrationId());
+        task.setPatientId(request.patientId());
+        task.setChargeBillId(request.chargeBillId());
+        task.setPaymentRecordId(request.paymentRecordId());
+        task.setItemId(request.itemId());
+        task.setItemName(request.itemName() == null || request.itemName().isBlank()
+                ? defaultItemName(taskType) : request.itemName());
+        taskRepository.save(task);
+        return toTaskResponse(task);
+    }
+
+    private TreatmentTaskType parseSupportedType(String businessType) {
+        try {
+            TreatmentTaskType taskType = TreatmentTaskType.valueOf(businessType);
+            if (taskType == TreatmentTaskType.TREATMENT) {
+                return taskType;
+            }
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported treatment payment type");
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported treatment payment type");
+    }
+
+    private String defaultItemName(TreatmentTaskType taskType) {
+        return "处置项目";
+    }
+
+    private TreatmentTask requireTask(Long taskId) {
+        return taskRepository.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private void requireStatus(TreatmentTask task, TreatmentTaskStatus expected) {
+        if (task.getStatus() != expected) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private Long staffId(CurrentUserInfo currentUser) {
+        return currentUser == null ? null : currentUser.getStaffId();
+    }
+
+    private void publishTreatmentCompleted(TreatmentTask task, TreatmentExecutionRecord record) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("treatmentTaskId", task.getId());
+        payload.put("taskType", task.getTaskType().name());
+        payload.put("medicalOrderId", task.getMedicalOrderId());
+        payload.put("visitCaseId", task.getVisitCaseId());
+        payload.put("registrationId", task.getRegistrationId());
+        payload.put("patientId", task.getPatientId());
+        payload.put("executionRecordId", record.getId());
+        payload.put("executionSummary", task.getExecutionSummary());
+        payload.put("completedAt", task.getCompletedAt().toString());
+        outboxEventPublisher.publish("TreatmentCompletedEvent", "TreatmentTask", task.getId(),
+                task.getVersion(), "treatment.completed.v1", payload);
+    }
+
+    private TreatmentTaskResponse toTaskResponse(TreatmentTask task) {
+        return new TreatmentTaskResponse(task.getId(), task.getTaskNo(), task.getTaskType(), task.getStatus(),
+                task.getMedicalOrderId(), task.getVisitCaseId(), task.getRegistrationId(), task.getPatientId(),
+                task.getChargeBillId(), task.getPaymentRecordId(), task.getItemId(), task.getItemName(),
+                task.getAcceptedAt(), task.getStartedAt(), task.getCompletedAt(), task.getExecutionSummary(),
+                task.getVersion());
+    }
+
+    private TreatmentExecutionRecordResponse toRecordResponse(TreatmentExecutionRecord record) {
+        return new TreatmentExecutionRecordResponse(record.getId(), record.getTaskId(), record.getExecutionContent(),
+                record.getMaterialsUsed(), record.getOperatorStaffId(), record.getRecordedAt(), record.getVersion());
+    }
+}

@@ -124,14 +124,14 @@
 
 ---
 
-## R13 NEW treatment-service 骨架 + 处置执行
+## R13 PASSED treatment-service 骨架 + 处置执行
 
 任务：创建treatment-service（8107），实现处置执行任务、执行记录。消费PaymentSucceededEvent创建任务。P0执行路径accept->start->complete，完成后发布TreatmentCompletedEvent。
 预期文件路径：`backend-services/treatment-service/`
 
 选择理由：P0要求医生确认一个处置医嘱并完成处置任务。依赖R11 outpatient-service和R9 billing-service。
 
-上下文：处置订单事实源属于outpatient-service，处置项目基础资料属于catalog-service。
+上下文：处置订单事实源属于outpatient-service，处置项目基础资料属于catalog-service。R13 已完成后，下一轮从 `R14 NEW prescription-service 骨架 + 处方 + AI审核` 继续。
 
 ---
 
@@ -289,3 +289,10 @@
 接口：已落地 `POST /api/internal/medical-tech/payment-succeeded-events`、`GET /api/medical-tech/tasks/{taskId}`、`GET /api/medical-tech/tasks/mine`、`GET /api/medical-tech/tasks`、`POST /api/medical-tech/tasks/{taskId}/sample-collect`、`POST /api/medical-tech/tasks/{taskId}/accept`、`POST /api/medical-tech/tasks/{taskId}/start`、`POST /api/medical-tech/tasks/{taskId}/complete`、`POST /api/medical-tech/tasks/{taskId}/ai-preliminary-reports`、`POST /api/medical-tech/ai-preliminary-reports/{reportId}/review`、`POST /api/medical-tech/tasks/{taskId}/final-result`。
 测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v12.md` 记录 `mvn -pl medical-tech-service -am test -DskipITs` 通过，medical-tech-service 9 通过、0 失败。
 选择理由：`medical-tech-service` 是检查/检验执行和最终结果事实源；R12 完成后下一轮入口为 `R13 NEW treatment-service 骨架 + 处置执行`。
+
+## R13 PASSED treatment-service 骨架 + 处置执行
+
+结果：`treatment-service` 已作为 Maven 子模块接入，完成独立 `his_treatment` schema、health、Knife4j、JWT 当前用户解析、内部 service-token guard、Outbox/Inbox/Idempotency/Audit 基础表。已实现 `PaymentSucceededEvent` 等价 apply 幂等创建处置任务、处置执行任务 `accept -> start -> complete`、执行记录写入与查询，以及完成后写入 Outbox `TreatmentCompletedEvent`。
+接口：已落地 `POST /api/internal/treatment/payment-succeeded-events`、`GET /api/treatment/tasks/{taskId}`、`GET /api/treatment/tasks/mine`、`GET /api/treatment/tasks`、`POST /api/treatment/tasks/{taskId}/accept`、`POST /api/treatment/tasks/{taskId}/start`、`POST /api/treatment/tasks/{taskId}/complete`、`POST /api/treatment/tasks/{taskId}/execution-records`、`GET /api/treatment/tasks/{taskId}/execution-records`。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v13.md` 记录 `mvn -pl treatment-service -am test -DskipITs` 通过，treatment-service 9 通过、0 失败。
+选择理由：`treatment-service` 是门诊非药品处置执行侧服务；R13 完成后下一轮入口为 `R14 NEW prescription-service 骨架 + 处方 + AI审核`。
