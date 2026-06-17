@@ -22,6 +22,7 @@ import com.neusoft.cloudclinic.ai.repository.AiInteractionRecordRepository;
 import com.neusoft.cloudclinic.ai.repository.AiStreamFragmentRepository;
 import com.neusoft.cloudclinic.ai.repository.AiStreamSessionRepository;
 import com.neusoft.cloudclinic.ai.repository.PromptTemplateDefinitionRepository;
+import com.neusoft.cloudclinic.ai.dto.RagQueryResponse;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -38,11 +39,12 @@ class AiApplicationServiceTest {
     private final PromptTemplateDefinitionRepository templateRepository = mock(PromptTemplateDefinitionRepository.class);
     private final AiStreamSessionRepository streamSessionRepository = mock(AiStreamSessionRepository.class);
     private final AiStreamFragmentRepository streamFragmentRepository = mock(AiStreamFragmentRepository.class);
+    private final KnowledgeApplicationService knowledgeApplicationService = mock(KnowledgeApplicationService.class);
     private final Map<Long, AiInteractionRecord> records = new HashMap<>();
     private final Map<String, AiStreamSession> sessions = new HashMap<>();
     private final Map<Long, List<AiStreamFragment>> fragments = new HashMap<>();
     private final AiApplicationService service = new AiApplicationService(recordRepository, templateRepository,
-            streamSessionRepository, streamFragmentRepository, new ObjectMapper());
+            streamSessionRepository, streamFragmentRepository, knowledgeApplicationService, new ObjectMapper());
 
     @Test
     void allRequiredScenesCreateRecordAndReturnStableMockContract() {
@@ -69,7 +71,7 @@ class AiApplicationServiceTest {
 
         assertThat(response.ragHit()).isFalse();
         assertThat(response.warnings()).contains("RAG_MISSED");
-        assertThat(response.metadata()).containsEntry("ragWarning", "RAG_MISSED");
+        assertThat(response.metadata()).containsKey("rag");
         assertThat(response.result()).containsKey("recommendedDepartmentName");
     }
 
@@ -128,6 +130,9 @@ class AiApplicationServiceTest {
             return record;
         });
         when(recordRepository.findById(any(Long.class))).thenAnswer(invocation -> Optional.ofNullable(records.get(invocation.getArgument(0))));
+        when(knowledgeApplicationService.query(any(AiScenario.class), any(String.class), any(Integer.class)))
+                .thenReturn(new RagQueryResponse(AiScenario.TRIAGE, "咳嗽", false, List.of("RAG_MISSED"),
+                        List.of(), Map.of("provider", "mock-vector-index")));
         when(streamSessionRepository.save(any(AiStreamSession.class))).thenAnswer(invocation -> {
             AiStreamSession session = invocation.getArgument(0);
             if (session.getId() == null) {

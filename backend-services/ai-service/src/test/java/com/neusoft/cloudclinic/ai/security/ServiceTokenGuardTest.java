@@ -26,6 +26,15 @@ class ServiceTokenGuardTest {
     }
 
     @Test
+    void requireScopeAcceptsKnowledgeManagementScope() {
+        String token = provider.generateToken("ops-service", "ai-service",
+                "ai.knowledge.manage", "trace-2", "tenant-a");
+
+        assertThat(guard.requireScope("Bearer " + token, "ai.knowledge.manage").getSubject())
+                .isEqualTo("ops-service");
+    }
+
+    @Test
     void requireScopeRejectsWrongAudience() {
         String token = provider.generateToken("patient-service", "patient-service",
                 "ai.scene.invoke", "trace-1", "tenant-a");

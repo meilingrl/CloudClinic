@@ -231,12 +231,16 @@
 
 ---
 
-## R21 NEW Prompt/RAG知识库完整交付
+## R21 PASSED Prompt/RAG知识库完整交付
 
 任务：在ai-service补齐KnowledgeDocument/KnowledgeChunk/EmbeddingJob/VectorIndexMetadata管理，支持导入、查询、启停和版本。P0可用mock索引，最终交付使用Redis VectorStore。
 预期文件路径：`backend-services/ai-service/`补齐
 
 选择理由：第三阶段能力。RAG是完整交付必做。
+
+结果：`ai-service` 已补齐 `KnowledgeDocument`、`KnowledgeChunk`、`EmbeddingJob`、`VectorIndexMetadata` 管理，新增知识导入、版本查询、文档启停、切片查询、embedding job mock 执行、vector index 启停和 active index 切换、RAG 查询接口。P0 使用可测试 mock vector index，不依赖 Redis；Redis VectorStore 扩展边界通过 `VectorIndexMetadata.provider/indexVersion` 和 RAG metadata 保留。`AiApplicationService.invoke` 已接入同一 RAG 查询逻辑，AI 调用记录写入真实 ragHit、ragSummary、warnings 和 metadata。新增外部 `/api/ai/knowledge/**` 用户 JWT 边界与内部 `/api/internal/ai/knowledge/**` service-token scope 边界。
+测试：`mvn -pl ai-service -am test -DskipITs` 通过；ai-service 15 通过、0 失败。
+上下文：本轮未改动 `api-gateway`，既有 `/api/ai/**` 路由继续适用。R21 已完成后，下一轮从 `R22 NEW 完整前端页面` 继续。
 
 ---
 

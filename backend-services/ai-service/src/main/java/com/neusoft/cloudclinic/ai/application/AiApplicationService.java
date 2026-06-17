@@ -45,15 +45,18 @@ public class AiApplicationService {
     private final PromptTemplateDefinitionRepository templateRepository;
     private final AiStreamSessionRepository streamSessionRepository;
     private final AiStreamFragmentRepository streamFragmentRepository;
+    private final KnowledgeApplicationService knowledgeApplicationService;
     private final ObjectMapper objectMapper;
 
     public AiApplicationService(AiInteractionRecordRepository recordRepository,
             PromptTemplateDefinitionRepository templateRepository, AiStreamSessionRepository streamSessionRepository,
-            AiStreamFragmentRepository streamFragmentRepository, ObjectMapper objectMapper) {
+            AiStreamFragmentRepository streamFragmentRepository, KnowledgeApplicationService knowledgeApplicationService,
+            ObjectMapper objectMapper) {
         this.recordRepository = recordRepository;
         this.templateRepository = templateRepository;
         this.streamSessionRepository = streamSessionRepository;
         this.streamFragmentRepository = streamFragmentRepository;
+        this.knowledgeApplicationService = knowledgeApplicationService;
         this.objectMapper = objectMapper;
     }
 
@@ -62,6 +65,7 @@ public class AiApplicationService {
         PromptTemplateDefinition template = templateFor(request.scenario());
         boolean degraded = Boolean.TRUE.equals(request.forceDegraded());
         MockResult mock = mockResult(request.scenario(), degraded);
+        var rag = knowledgeApplicationService.query(request.scenario(), ragKeyword(request), 3);
 
         AiInteractionRecord record = new AiInteractionRecord();
         record.setRecordNo(nextNo("AIR"));
@@ -75,10 +79,17 @@ public class AiApplicationService {
         record.setStatus(degraded ? AiCallStatus.DEGRADED : AiCallStatus.SUCCEEDED);
         record.setInputSnapshot(write(request.input() == null ? Map.of() : request.input()));
         record.setResultJson(write(mock.result()));
-        record.setWarningJson(write(mock.warnings()));
-        record.setMetadataJson(write(mock.metadata()));
-        record.setRagHit(false);
-        record.setRagSummary("RAG_MISSED: first-stage mock vector store returned no knowledge chunks");
+        List<String> warnings = new ArrayList<>(mock.warnings());
+        warnings.addAll(rag.warnings().stream().filter(warning -> !warnings.contains(warning)).toList());
+        Map<String, Object> metadata = new LinkedHashMap<>(mock.metadata());
+        metadata.put("rag", rag.metadata());
+        metadata.put("ragHits", rag.hits());
+        record.setWarningJson(write(warnings));
+        record.setMetadataJson(write(metadata));
+        record.setRagHit(rag.hit());
+        record.setRagSummary(rag.hit()
+                ? "RAG_HIT: " + rag.hits().size() + " knowledge chunks matched active mock index"
+                : "RAG_MISSED: active mock vector index returned no knowledge chunks");
         record.setCompletedAt(LocalDateTime.now());
         recordRepository.save(record);
 
@@ -204,13 +215,10 @@ public class AiApplicationService {
         }
 
         List<String> warnings = new ArrayList<>();
-        warnings.add("RAG_MISSED");
         if (degraded) {
             warnings.add("AI_DEGRADED_MOCK_FALLBACK");
         }
         Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("ragHit", false);
-        metadata.put("ragWarning", "RAG_MISSED");
         metadata.put("provider", degraded ? "degraded-mock" : "stable-mock");
         metadata.put("springAiBoundary", "ai-service");
         return new MockResult(result, warnings, metadata);
@@ -252,6 +260,20 @@ public class AiApplicationService {
 
     private String nextNo(String prefix) {
         return prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 29);
+    }
+
+    private String ragKeyword(AiSceneRequest request) {
+        if (request.input() == null || request.input().isEmpty()) {
+            return request.scenario().name();
+        }
+        Object explicit = request.input().get("keyword");
+        if (explicit == null) {
+            explicit = request.input().get("chiefComplaint");
+        }
+        if (explicit == null) {
+            explicit = request.input().get("summary");
+        }
+        return explicit == null ? request.input().toString() : explicit.toString();
     }
 
     private String write(Object value) {

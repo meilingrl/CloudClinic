@@ -1,0 +1,97 @@
+package com.neusoft.cloudclinic.ai.controller;
+
+import com.neusoft.cloudclinic.ai.application.KnowledgeApplicationService;
+import com.neusoft.cloudclinic.ai.domain.AiScenario;
+import com.neusoft.cloudclinic.ai.dto.EmbeddingJobResponse;
+import com.neusoft.cloudclinic.ai.dto.KnowledgeChunkResponse;
+import com.neusoft.cloudclinic.ai.dto.KnowledgeDocumentImportRequest;
+import com.neusoft.cloudclinic.ai.dto.KnowledgeDocumentResponse;
+import com.neusoft.cloudclinic.ai.dto.RagQueryRequest;
+import com.neusoft.cloudclinic.ai.dto.RagQueryResponse;
+import com.neusoft.cloudclinic.ai.dto.VectorIndexMetadataResponse;
+import com.neusoft.cloudclinic.common.api.Result;
+import jakarta.validation.Valid;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/ai/knowledge")
+public class KnowledgeController {
+
+    private final KnowledgeApplicationService knowledgeApplicationService;
+
+    public KnowledgeController(KnowledgeApplicationService knowledgeApplicationService) {
+        this.knowledgeApplicationService = knowledgeApplicationService;
+    }
+
+    @PostMapping("/documents")
+    public Result<KnowledgeDocumentResponse> importDocument(
+            @Valid @RequestBody KnowledgeDocumentImportRequest request) {
+        return Result.success(knowledgeApplicationService.importDocument(request));
+    }
+
+    @GetMapping("/documents")
+    public Result<List<KnowledgeDocumentResponse>> documents(@RequestParam(required = false) AiScenario scenario,
+            @RequestParam(required = false) String sourceKey) {
+        return Result.success(knowledgeApplicationService.documents(scenario, sourceKey));
+    }
+
+    @GetMapping("/documents/{documentId}")
+    public Result<KnowledgeDocumentResponse> document(@PathVariable Long documentId) {
+        return Result.success(knowledgeApplicationService.document(documentId));
+    }
+
+    @PutMapping("/documents/{documentId}/enabled")
+    public Result<KnowledgeDocumentResponse> setDocumentEnabled(@PathVariable Long documentId,
+            @RequestParam boolean enabled) {
+        return Result.success(knowledgeApplicationService.setDocumentEnabled(documentId, enabled));
+    }
+
+    @GetMapping("/documents/{documentId}/chunks")
+    public Result<List<KnowledgeChunkResponse>> chunks(@PathVariable Long documentId) {
+        return Result.success(knowledgeApplicationService.chunks(documentId));
+    }
+
+    @PostMapping("/documents/{documentId}/embedding-jobs")
+    public Result<EmbeddingJobResponse> createEmbeddingJob(@PathVariable Long documentId) {
+        return Result.success(knowledgeApplicationService.createEmbeddingJob(documentId));
+    }
+
+    @PostMapping("/embedding-jobs/{jobNo}/execute")
+    public Result<EmbeddingJobResponse> executeEmbeddingJob(@PathVariable String jobNo) {
+        return Result.success(knowledgeApplicationService.executeEmbeddingJob(jobNo));
+    }
+
+    @GetMapping("/embedding-jobs/{jobNo}")
+    public Result<EmbeddingJobResponse> embeddingJob(@PathVariable String jobNo) {
+        return Result.success(knowledgeApplicationService.embeddingJob(jobNo));
+    }
+
+    @GetMapping("/vector-indexes")
+    public Result<List<VectorIndexMetadataResponse>> vectorIndexes() {
+        return Result.success(knowledgeApplicationService.vectorIndexes());
+    }
+
+    @PostMapping("/vector-indexes/{indexVersion}/activate")
+    public Result<VectorIndexMetadataResponse> activateIndex(@PathVariable String indexVersion) {
+        return Result.success(knowledgeApplicationService.activateIndex(indexVersion));
+    }
+
+    @PutMapping("/vector-indexes/{indexVersion}/enabled")
+    public Result<VectorIndexMetadataResponse> setIndexEnabled(@PathVariable String indexVersion,
+            @RequestParam boolean enabled) {
+        return Result.success(knowledgeApplicationService.setIndexEnabled(indexVersion, enabled));
+    }
+
+    @PostMapping("/rag/query")
+    public Result<RagQueryResponse> query(@Valid @RequestBody RagQueryRequest request) {
+        return Result.success(knowledgeApplicationService.query(request));
+    }
+}
