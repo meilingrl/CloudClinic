@@ -1,0 +1,155 @@
+package com.neusoft.cloudclinic.patient.application;
+
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.patient.domain.AccountBindingStatus;
+import com.neusoft.cloudclinic.patient.domain.PatientProfile;
+import com.neusoft.cloudclinic.patient.domain.PatientStatus;
+import com.neusoft.cloudclinic.patient.domain.PreConsultationSession;
+import com.neusoft.cloudclinic.patient.domain.ProfileStatus;
+import com.neusoft.cloudclinic.patient.dto.PatientInfoResponse;
+import com.neusoft.cloudclinic.patient.dto.PatientProfileResponse;
+import com.neusoft.cloudclinic.patient.dto.PatientProfileUpdateRequest;
+import com.neusoft.cloudclinic.patient.dto.PatientRegisterRequest;
+import com.neusoft.cloudclinic.patient.dto.PatientRegisterResponse;
+import com.neusoft.cloudclinic.patient.dto.RecentPreConsultationHint;
+import com.neusoft.cloudclinic.patient.repository.PatientProfileRepository;
+import com.neusoft.cloudclinic.patient.repository.PreConsultationSessionRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+@Service
+public class PatientApplicationService {
+
+    private final PatientProfileRepository patientProfileRepository;
+    private final PreConsultationSessionRepository sessionRepository;
+    private final PatientOutboxEventPublisher outboxEventPublisher;
+
+    public PatientApplicationService(PatientProfileRepository patientProfileRepository,
+            PreConsultationSessionRepository sessionRepository,
+            PatientOutboxEventPublisher outboxEventPublisher) {
+        this.patientProfileRepository = patientProfileRepository;
+        this.sessionRepository = sessionRepository;
+        this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    @Transactional
+    public PatientRegisterResponse register(PatientRegisterRequest request) {
+        if (patientProfileRepository.existsByPhone(request.phone())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "患者手机号已存在");
+        }
+        if (request.idDocumentType() != null && request.idDocumentNo() != null
+                && !request.idDocumentNo().isBlank()
+                && patientProfileRepository.existsByIdDocumentTypeAndIdDocumentNo(
+                        request.idDocumentType(), request.idDocumentNo())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "患者证件已存在");
+        }
+        PatientProfile profile = new PatientProfile();
+        profile.setPatientNo("P" + java.time.LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS")));
+        profile.setRealName(request.realName());
+        profile.setPhone(request.phone());
+        profile.setGender(request.gender());
+        profile.setBirthDate(request.birthDate());
+        profile.setIdDocumentType(request.idDocumentType());
+        profile.setIdDocumentNo(request.idDocumentNo());
+        profile.setAddress(request.address());
+        profile.setEmergencyContactName(request.emergencyContactName());
+        profile.setEmergencyContactPhone(request.emergencyContactPhone());
+        profile.setStatus(PatientStatus.ACTIVE);
+        profile.setProfileStatus(resolveProfileStatus(profile));
+        profile.setAccountBindingStatus(AccountBindingStatus.UNBOUND);
+        patientProfileRepository.save(profile);
+        outboxEventPublisher.publish("PatientRegistered", "PatientProfile", profile.getId(), profile.getVersion(),
+                "patient.registered", payload(
+                        "patientId", profile.getId(),
+                        "patientNo", profile.getPatientNo(),
+                        "phone", profile.getPhone(),
+                        "accountBindingStatus", profile.getAccountBindingStatus().name()));
+        return new PatientRegisterResponse(profile.getId(), profile.getPatientNo(), profile.getProfileStatus(),
+                profile.getAccountBindingStatus(), profile.getBindingFailureReason());
+    }
+
+    @Transactional(readOnly = true)
+    public PatientProfileResponse getProfile(CurrentUserInfo currentUser) {
+        return toProfileResponse(loadCurrentProfile(currentUser));
+    }
+
+    @Transactional
+    public PatientProfileResponse updateProfile(CurrentUserInfo currentUser, PatientProfileUpdateRequest request) {
+        PatientProfile profile = loadCurrentProfile(currentUser);
+        if (request.expectedProfileVersion() != null
+                && !Objects.equals(request.expectedProfileVersion(), profile.getVersion())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        patientProfileRepository.findByPhone(request.phone())
+                .filter(other -> !Objects.equals(other.getId(), profile.getId()))
+                .ifPresent(other -> { throw new BusinessException(ErrorCode.STATE_CONFLICT, "患者手机号已存在"); });
+        profile.setRealName(request.realName());
+        profile.setGender(request.gender());
+        profile.setBirthDate(request.birthDate());
+        profile.setPhone(request.phone());
+        profile.setEmail(request.email());
+        profile.setIdDocumentType(request.idDocumentType());
+        profile.setIdDocumentNo(request.idDocumentNo());
+        profile.setAddress(request.address());
+        profile.setEmergencyContactName(request.emergencyContactName());
+        profile.setEmergencyContactPhone(request.emergencyContactPhone());
+        profile.setProfileStatus(resolveProfileStatus(profile));
+        return toProfileResponse(patientProfileRepository.save(profile));
+    }
+
+    @Transactional(readOnly = true)
+    public PatientInfoResponse getInfo(CurrentUserInfo currentUser) {
+        PatientProfile profile = loadCurrentProfile(currentUser);
+        RecentPreConsultationHint hint = sessionRepository.findFirstByPatientIdOrderByCreatedAtDesc(profile.getId())
+                .map(this::toHint)
+                .orElse(null);
+        return new PatientInfoResponse(profile.getId(), profile.getPatientNo(), profile.getRealName(),
+                profile.getPhone(), profile.getStatus(), profile.getProfileStatus(), profile.getAccountBindingStatus(),
+                profile.getVersion(), hint, hint == null ? null : "HAS_PRE_CONSULTATION");
+    }
+
+    PatientProfile loadCurrentProfile(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return patientProfileRepository.findById(currentUser.getPatientId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    PatientProfileResponse toProfileResponse(PatientProfile profile) {
+        return new PatientProfileResponse(profile.getId(), profile.getPatientNo(), profile.getRealName(),
+                profile.getGender(), profile.getBirthDate(), profile.getPhone(), profile.getEmail(),
+                profile.getIdDocumentType(), profile.getIdDocumentNo(), profile.getAddress(),
+                profile.getEmergencyContactName(), profile.getEmergencyContactPhone(), profile.getStatus(),
+                profile.getProfileStatus(), profile.getAccountBindingStatus(), profile.getVersion());
+    }
+
+    private ProfileStatus resolveProfileStatus(PatientProfile profile) {
+        return profile.getRealName() != null && !profile.getRealName().isBlank()
+                && profile.getPhone() != null && !profile.getPhone().isBlank()
+                && profile.getBirthDate() != null
+                && profile.getIdDocumentType() != null
+                && profile.getIdDocumentNo() != null && !profile.getIdDocumentNo().isBlank()
+                ? ProfileStatus.COMPLETE : ProfileStatus.INCOMPLETE;
+    }
+
+    private RecentPreConsultationHint toHint(PreConsultationSession session) {
+        return new RecentPreConsultationHint(session.getId(), session.getStatus(), session.getConversationSummary(),
+                session.getRegistrationId(), session.getVisitCaseId());
+    }
+
+    private Map<String, Object> payload(Object... keyValues) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        for (int i = 0; i < keyValues.length; i += 2) {
+            payload.put((String) keyValues[i], keyValues[i + 1]);
+        }
+        return payload;
+    }
+}

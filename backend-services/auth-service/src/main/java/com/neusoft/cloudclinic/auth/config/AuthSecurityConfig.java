@@ -30,6 +30,7 @@ public class AuthSecurityConfig {
                         .requestMatchers(
                                 "/api/auth/login",
                                 "/api/auth/refresh",
+                                "/api/auth/internal/patient/**",
                                 "/api/internal/auth/**",
                                 "/swagger-ui.html",
                                 "/swagger-ui/**",

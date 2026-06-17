@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.neusoft.cloudclinic.auth.application.PatientInternalLoginServiceTest
+-------------------------------------------------------------------------------
+Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.197 s -- in com.neusoft.cloudclinic.auth.application.PatientInternalLoginServiceTest

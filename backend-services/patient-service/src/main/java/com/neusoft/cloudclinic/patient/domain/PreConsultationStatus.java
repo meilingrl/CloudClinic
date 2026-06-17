@@ -1,0 +1,6 @@
+package com.neusoft.cloudclinic.patient.domain;
+
+public enum PreConsultationStatus {
+    CREATED, COLLECTING, AI_CHAT_RUNNING, TRIAGE_READY, TRIAGE_RUNNING, TRIAGE_COMPLETED,
+    DEGRADED_COMPLETED, BOUND_REGISTRATION, BOUND_VISIT, CLOSED
+}

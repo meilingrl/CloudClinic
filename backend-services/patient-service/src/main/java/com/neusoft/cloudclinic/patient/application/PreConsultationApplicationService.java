@@ -1,0 +1,404 @@
+package com.neusoft.cloudclinic.patient.application;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.patient.domain.AiCallStatus;
+import com.neusoft.cloudclinic.patient.domain.BindingTargetType;
+import com.neusoft.cloudclinic.patient.domain.MessageRole;
+import com.neusoft.cloudclinic.patient.domain.PatientProfile;
+import com.neusoft.cloudclinic.patient.domain.PreConsultationBinding;
+import com.neusoft.cloudclinic.patient.domain.PreConsultationMessage;
+import com.neusoft.cloudclinic.patient.domain.PreConsultationSession;
+import com.neusoft.cloudclinic.patient.domain.PreConsultationStatus;
+import com.neusoft.cloudclinic.patient.domain.TriageResult;
+import com.neusoft.cloudclinic.patient.dto.AppendPreConsultationMessageRequest;
+import com.neusoft.cloudclinic.patient.dto.BindPreConsultationRequest;
+import com.neusoft.cloudclinic.patient.dto.CreatePreConsultationSessionRequest;
+import com.neusoft.cloudclinic.patient.dto.InternalDoctorInitialSummaryResponse;
+import com.neusoft.cloudclinic.patient.dto.PreConsultationMessageResponse;
+import com.neusoft.cloudclinic.patient.dto.PreConsultationSessionResponse;
+import com.neusoft.cloudclinic.patient.dto.RecommendedDoctorSnapshot;
+import com.neusoft.cloudclinic.patient.dto.TriageConsultRequest;
+import com.neusoft.cloudclinic.patient.dto.TriageResultResponse;
+import com.neusoft.cloudclinic.patient.infrastructure.ai.PreConsultationAiClient;
+import com.neusoft.cloudclinic.patient.infrastructure.catalog.CatalogClient;
+import com.neusoft.cloudclinic.patient.repository.PatientProfileRepository;
+import com.neusoft.cloudclinic.patient.repository.PreConsultationBindingRepository;
+import com.neusoft.cloudclinic.patient.repository.PreConsultationMessageRepository;
+import com.neusoft.cloudclinic.patient.repository.PreConsultationSessionRepository;
+import com.neusoft.cloudclinic.patient.repository.TriageResultRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class PreConsultationApplicationService {
+
+    private final PatientProfileRepository patientProfileRepository;
+    private final PreConsultationSessionRepository sessionRepository;
+    private final PreConsultationMessageRepository messageRepository;
+    private final TriageResultRepository triageResultRepository;
+    private final PreConsultationBindingRepository bindingRepository;
+    private final CatalogClient catalogClient;
+    private final PreConsultationAiClient aiClient;
+    private final ObjectMapper objectMapper;
+    private final PatientOutboxEventPublisher outboxEventPublisher;
+
+    public PreConsultationApplicationService(PatientProfileRepository patientProfileRepository,
+            PreConsultationSessionRepository sessionRepository,
+            PreConsultationMessageRepository messageRepository,
+            TriageResultRepository triageResultRepository,
+            PreConsultationBindingRepository bindingRepository,
+            CatalogClient catalogClient,
+            PreConsultationAiClient aiClient,
+            ObjectMapper objectMapper,
+            PatientOutboxEventPublisher outboxEventPublisher) {
+        this.patientProfileRepository = patientProfileRepository;
+        this.sessionRepository = sessionRepository;
+        this.messageRepository = messageRepository;
+        this.triageResultRepository = triageResultRepository;
+        this.bindingRepository = bindingRepository;
+        this.catalogClient = catalogClient;
+        this.aiClient = aiClient;
+        this.objectMapper = objectMapper;
+        this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    @Transactional
+    public PreConsultationSessionResponse createSession(CurrentUserInfo currentUser,
+            CreatePreConsultationSessionRequest request) {
+        PatientProfile profile = requirePatient(currentUser);
+        PreConsultationSession session = new PreConsultationSession();
+        session.setPatientId(profile.getId());
+        session.setSessionNo("PCS" + UUID.randomUUID().toString().replace("-", "").substring(0, 20));
+        session.setStatus(PreConsultationStatus.CREATED);
+        session.setChiefComplaint(request.chiefComplaint());
+        session.setSymptomDescription(request.symptomDescription());
+        session.setMedicalHistory(request.medicalHistory());
+        session.setVisitPurpose(request.visitPurpose());
+        session.setAiCallStatus(AiCallStatus.NOT_CALLED);
+        session.setPromptVersion("patient-preconsultation-v1");
+        sessionRepository.save(session);
+        saveMessage(session.getId(), MessageRole.PATIENT, request.chiefComplaint(), 1, session.getPromptVersion(),
+                null, null);
+        session.setStatus(PreConsultationStatus.COLLECTING);
+        publishPreConsultationCreated(session);
+        return toResponse(session, null, null);
+    }
+
+    @Transactional
+    public PreConsultationSessionResponse appendMessage(CurrentUserInfo currentUser, Long sessionId,
+            AppendPreConsultationMessageRequest request) {
+        PatientProfile profile = requirePatient(currentUser);
+        PreConsultationSession session = requireOwnedSession(profile.getId(), sessionId);
+        if (session.getStatus() == PreConsultationStatus.CLOSED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        int turnNo = messageRepository.countBySessionId(session.getId()) + 1;
+        saveMessage(session.getId(), MessageRole.PATIENT, request.content(), turnNo, session.getPromptVersion(), null,
+                null);
+        session.setStatus(PreConsultationStatus.AI_CHAT_RUNNING);
+        var aiResponse = aiClient.askFollowUp(new PreConsultationAiClient.AiFollowUpRequest(session.getId(),
+                profile.getId(), session.getPromptVersion(), loadMessages(session.getId())));
+        saveMessage(session.getId(), MessageRole.AI, aiResponse.answer(), turnNo + 1, aiResponse.promptVersion(),
+                aiResponse.aiRecordId(), aiResponse.ragHitSummary());
+        session.setConversationSummary(aiResponse.conversationSummary());
+        session.setAiRecordId(aiResponse.aiRecordId());
+        session.setRagHitSummary(aiResponse.ragHitSummary());
+        session.setAiCallStatus(aiResponse.aiCallStatus());
+        session.setAiFailureReason(aiResponse.degradedReason());
+        session.setStatus(aiResponse.aiCallStatus() == AiCallStatus.DEGRADED
+                ? PreConsultationStatus.DEGRADED_COMPLETED : PreConsultationStatus.TRIAGE_READY);
+        return toResponse(session, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public PreConsultationSessionResponse getSession(CurrentUserInfo currentUser, Long sessionId) {
+        PatientProfile profile = requirePatient(currentUser);
+        PreConsultationSession session = requireOwnedSession(profile.getId(), sessionId);
+        return toResponse(session, triageResultRepository.findFirstBySessionIdOrderByCreatedAtDesc(sessionId).orElse(null),
+                messageRepository.findBySessionIdOrderByTurnNoAsc(sessionId));
+    }
+
+    @Transactional
+    public TriageResultResponse triage(CurrentUserInfo currentUser, Long sessionId) {
+        PatientProfile profile = requirePatient(currentUser);
+        PreConsultationSession session = requireOwnedSession(profile.getId(), sessionId);
+        session.setStatus(PreConsultationStatus.TRIAGE_RUNNING);
+        List<PreConsultationMessageResponse> messages = loadMessages(session.getId());
+        var aiResponse = aiClient.triage(new PreConsultationAiClient.AiTriageRequest(session.getId(), profile.getId(),
+                session.getChiefComplaint(), session.getSymptomDescription(), session.getMedicalHistory(),
+                session.getVisitPurpose(), messages, catalogClient.listDepartments(null),
+                catalogClient.listDoctors(1L, null)));
+        TriageResult result = new TriageResult();
+        result.setSessionId(session.getId());
+        result.setPatientId(profile.getId());
+        result.setDepartmentId(aiResponse.departmentId());
+        result.setDepartmentName(aiResponse.departmentName());
+        result.setDoctorSnapshotsJson(writeDoctorSnapshots(aiResponse.recommendedDoctors()));
+        result.setRecommendationReason(aiResponse.reason());
+        result.setUrgency(aiResponse.urgency());
+        result.setSuggestedVisitType(aiResponse.suggestedVisitType());
+        result.setSummary(aiResponse.summary());
+        result.setAiRecordId(aiResponse.aiRecordId());
+        result.setAiCallStatus(aiResponse.aiCallStatus());
+        result.setPromptVersion(aiResponse.promptVersion());
+        result.setRagHitSummary(aiResponse.ragHitSummary());
+        result.setDegradedReason(aiResponse.degradedReason());
+        triageResultRepository.save(result);
+        session.setRecommendedDepartmentId(aiResponse.departmentId());
+        session.setRecommendedDepartmentName(aiResponse.departmentName());
+        session.setRecommendedDoctorName(aiResponse.recommendedDoctors().isEmpty() ? null : aiResponse.recommendedDoctors().get(0).doctorName());
+        session.setRecommendedDoctorProfileId(aiResponse.recommendedDoctors().isEmpty() ? null : aiResponse.recommendedDoctors().get(0).doctorProfileId());
+        session.setRecommendedDoctorStaffId(aiResponse.recommendedDoctors().isEmpty() ? null : aiResponse.recommendedDoctors().get(0).staffId());
+        session.setRecommendedDoctorTitle(aiResponse.recommendedDoctors().isEmpty() ? null : aiResponse.recommendedDoctors().get(0).title());
+        session.setUrgency(aiResponse.urgency());
+        session.setConversationSummary(aiResponse.summary());
+        session.setAiRecordId(aiResponse.aiRecordId());
+        session.setRagHitSummary(aiResponse.ragHitSummary());
+        session.setAiCallStatus(aiResponse.aiCallStatus());
+        session.setStatus(aiResponse.aiCallStatus() == AiCallStatus.DEGRADED
+                ? PreConsultationStatus.DEGRADED_COMPLETED : PreConsultationStatus.TRIAGE_COMPLETED);
+        publishTriageCompleted(session, result);
+        return toTriageResponse(result, aiResponse.recommendedDoctors());
+    }
+
+    @Transactional
+    public TriageResultResponse compatConsult(CurrentUserInfo currentUser, TriageConsultRequest request) {
+        Long patientId = currentUser == null ? null : currentUser.getPatientId();
+        PreConsultationSession session = request.sessionId() == null
+                ? createTempSession(patientId, request)
+                : sessionRepository.findById(request.sessionId()).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (patientId != null) {
+            return triage(currentUser, session.getId());
+        }
+        return triageAnonymous(session);
+    }
+
+    private TriageResultResponse triageAnonymous(PreConsultationSession session) {
+        session.setStatus(PreConsultationStatus.TRIAGE_RUNNING);
+        var aiResponse = aiClient.triage(new PreConsultationAiClient.AiTriageRequest(session.getId(), null,
+                session.getChiefComplaint(), session.getSymptomDescription(), session.getMedicalHistory(),
+                session.getVisitPurpose(), loadMessages(session.getId()), catalogClient.listDepartments(null),
+                catalogClient.listDoctors(1L, null)));
+        TriageResult result = new TriageResult();
+        result.setSessionId(session.getId());
+        result.setDepartmentId(aiResponse.departmentId());
+        result.setDepartmentName(aiResponse.departmentName());
+        result.setDoctorSnapshotsJson(writeDoctorSnapshots(aiResponse.recommendedDoctors()));
+        result.setRecommendationReason(aiResponse.reason());
+        result.setUrgency(aiResponse.urgency());
+        result.setSuggestedVisitType(aiResponse.suggestedVisitType());
+        result.setSummary(aiResponse.summary());
+        result.setAiRecordId(aiResponse.aiRecordId());
+        result.setAiCallStatus(aiResponse.aiCallStatus());
+        result.setPromptVersion(aiResponse.promptVersion());
+        result.setRagHitSummary(aiResponse.ragHitSummary());
+        result.setDegradedReason(aiResponse.degradedReason());
+        triageResultRepository.save(result);
+        session.setStatus(PreConsultationStatus.DEGRADED_COMPLETED);
+        session.setConversationSummary(aiResponse.summary());
+        session.setAiRecordId(aiResponse.aiRecordId());
+        session.setRagHitSummary(aiResponse.ragHitSummary());
+        session.setAiCallStatus(aiResponse.aiCallStatus());
+        publishTriageCompleted(session, result);
+        return toTriageResponse(result, aiResponse.recommendedDoctors());
+    }
+
+    @Transactional
+    public PreConsultationSessionResponse bindRegistration(BindPreConsultationRequest request, String callerService) {
+        if (request.registrationId() == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "registrationId不能为空");
+        }
+        PreConsultationSession session = sessionRepository.findById(request.sessionId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        PreConsultationBinding binding = new PreConsultationBinding();
+        binding.setSessionId(session.getId());
+        binding.setPatientId(session.getPatientId());
+        binding.setRegistrationId(request.registrationId());
+        binding.setTargetType(BindingTargetType.REGISTRATION);
+        binding.setBoundAt(LocalDateTime.now());
+        binding.setBoundByService(callerService);
+        bindingRepository.save(binding);
+        session.setRegistrationId(request.registrationId());
+        session.setBoundRegistrationAt(LocalDateTime.now());
+        session.setStatus(PreConsultationStatus.BOUND_REGISTRATION);
+        publishPreConsultationBound(session, BindingTargetType.REGISTRATION, request.registrationId());
+        return toResponse(session, null, null);
+    }
+
+    @Transactional
+    public PreConsultationSessionResponse bindVisit(BindPreConsultationRequest request, String callerService) {
+        if (request.visitCaseId() == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "visitCaseId不能为空");
+        }
+        PreConsultationSession session = sessionRepository.findById(request.sessionId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        session.setVisitCaseId(request.visitCaseId());
+        session.setBoundVisitAt(LocalDateTime.now());
+        session.setStatus(PreConsultationStatus.BOUND_VISIT);
+        PreConsultationBinding binding = new PreConsultationBinding();
+        binding.setSessionId(session.getId());
+        binding.setPatientId(session.getPatientId());
+        binding.setVisitCaseId(request.visitCaseId());
+        binding.setTargetType(BindingTargetType.VISIT);
+        binding.setBoundAt(LocalDateTime.now());
+        binding.setBoundByService(callerService);
+        bindingRepository.save(binding);
+        publishPreConsultationBound(session, BindingTargetType.VISIT, request.visitCaseId());
+        return toResponse(session, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public InternalDoctorInitialSummaryResponse getDoctorInitialSummaryByRegistration(Long registrationId) {
+        PreConsultationSession session = sessionRepository.findByRegistrationId(registrationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return toInternalSummary(session);
+    }
+
+    @Transactional(readOnly = true)
+    public InternalDoctorInitialSummaryResponse getDoctorInitialSummaryByVisitCase(Long visitCaseId) {
+        PreConsultationSession session = sessionRepository.findByVisitCaseId(visitCaseId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return toInternalSummary(session);
+    }
+
+    private PatientProfile requirePatient(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return patientProfileRepository.findById(currentUser.getPatientId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private PreConsultationSession requireOwnedSession(Long patientId, Long sessionId) {
+        PreConsultationSession session = sessionRepository.findById(sessionId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (patientId != null && session.getPatientId() != null && !session.getPatientId().equals(patientId)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return session;
+    }
+
+    private void saveMessage(Long sessionId, MessageRole role, String content, Integer turnNo, String promptVersion,
+            String aiRecordId, String ragHitSummary) {
+        PreConsultationMessage message = new PreConsultationMessage();
+        message.setSessionId(sessionId);
+        message.setRole(role);
+        message.setContent(content);
+        message.setTurnNo(turnNo);
+        message.setPromptVersion(promptVersion);
+        message.setAiRecordId(aiRecordId);
+        message.setRagHitSummary(ragHitSummary);
+        messageRepository.save(message);
+    }
+
+    private List<PreConsultationMessageResponse> loadMessages(Long sessionId) {
+        return messageRepository.findBySessionIdOrderByTurnNoAsc(sessionId).stream()
+                .map(message -> new PreConsultationMessageResponse(message.getId(), message.getRole(),
+                        message.getContent(), message.getTurnNo(), message.getPromptVersion(),
+                        message.getAiRecordId(), message.getRagHitSummary()))
+                .toList();
+    }
+
+    private PreConsultationSession createTempSession(Long patientId, TriageConsultRequest request) {
+        PreConsultationSession session = new PreConsultationSession();
+        session.setPatientId(patientId);
+        session.setSessionNo("PCS" + UUID.randomUUID().toString().replace("-", "").substring(0, 20));
+        session.setStatus(PreConsultationStatus.CREATED);
+        session.setChiefComplaint(request.chiefComplaint());
+        session.setSymptomDescription(request.symptomDescription());
+        session.setMedicalHistory(request.medicalHistory());
+        session.setVisitPurpose(request.visitPurpose());
+        session.setAiCallStatus(AiCallStatus.NOT_CALLED);
+        session.setPromptVersion("patient-preconsultation-v1");
+        PreConsultationSession saved = sessionRepository.save(session);
+        publishPreConsultationCreated(saved);
+        return saved;
+    }
+
+    private void publishPreConsultationCreated(PreConsultationSession session) {
+        outboxEventPublisher.publish("PatientPreConsultationCreated", "PreConsultationSession", session.getId(),
+                session.getVersion(), "patient.preconsultation.created", payload(
+                        "sessionId", session.getId(),
+                        "sessionNo", session.getSessionNo(),
+                        "patientId", session.getPatientId(),
+                        "status", session.getStatus().name()));
+    }
+
+    private void publishTriageCompleted(PreConsultationSession session, TriageResult result) {
+        outboxEventPublisher.publish("PatientTriageCompleted", "PreConsultationSession", session.getId(),
+                session.getVersion(), "patient.triage.completed", payload(
+                        "sessionId", session.getId(),
+                        "patientId", session.getPatientId(),
+                        "triageResultId", result.getId(),
+                        "status", session.getStatus().name(),
+                        "aiCallStatus", result.getAiCallStatus().name()));
+    }
+
+    private void publishPreConsultationBound(PreConsultationSession session, BindingTargetType targetType,
+            Long targetId) {
+        outboxEventPublisher.publish("PatientPreConsultationBound", "PreConsultationSession", session.getId(),
+                session.getVersion(), "patient.preconsultation.bound", payload(
+                        "sessionId", session.getId(),
+                        "patientId", session.getPatientId(),
+                        "targetType", targetType.name(),
+                        "targetId", targetId,
+                        "registrationId", session.getRegistrationId(),
+                        "visitCaseId", session.getVisitCaseId()));
+    }
+
+    private Map<String, Object> payload(Object... keyValues) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        for (int i = 0; i < keyValues.length; i += 2) {
+            payload.put((String) keyValues[i], keyValues[i + 1]);
+        }
+        return payload;
+    }
+
+    private PreConsultationSessionResponse toResponse(PreConsultationSession session, TriageResult triageResult,
+            List<PreConsultationMessage> messages) {
+        List<PreConsultationMessageResponse> messageResponses = messages == null
+                ? loadMessages(session.getId()) : messages.stream()
+                .map(message -> new PreConsultationMessageResponse(message.getId(), message.getRole(),
+                        message.getContent(), message.getTurnNo(), message.getPromptVersion(),
+                        message.getAiRecordId(), message.getRagHitSummary()))
+                .toList();
+        return new PreConsultationSessionResponse(session.getId(), session.getSessionNo(), session.getPatientId(),
+                session.getStatus(), session.getChiefComplaint(), session.getSymptomDescription(),
+                session.getMedicalHistory(), session.getVisitPurpose(), session.getConversationSummary(),
+                session.getPromptVersion(), session.getAiCallStatus(), session.getAiRecordId(),
+                session.getRagHitSummary(), session.getRegistrationId(), session.getVisitCaseId(),
+                messageResponses, triageResult == null ? null : toTriageResponse(triageResult, List.of()));
+    }
+
+    private TriageResultResponse toTriageResponse(TriageResult triageResult, List<RecommendedDoctorSnapshot> recommendedDoctors) {
+        return new TriageResultResponse(triageResult.getSessionId(), triageResult.getDepartmentId(),
+                triageResult.getDepartmentName(), recommendedDoctors, triageResult.getRecommendationReason(),
+                triageResult.getUrgency(), triageResult.getSuggestedVisitType(), triageResult.getSummary(),
+                triageResult.getAiRecordId(), triageResult.getAiCallStatus(), triageResult.getPromptVersion(),
+                triageResult.getRagHitSummary());
+    }
+
+    private String writeDoctorSnapshots(List<RecommendedDoctorSnapshot> snapshots) {
+        try {
+            return objectMapper.writeValueAsString(snapshots);
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR);
+        }
+    }
+
+    private InternalDoctorInitialSummaryResponse toInternalSummary(PreConsultationSession session) {
+        return new InternalDoctorInitialSummaryResponse(session.getId(), session.getPatientId(), null,
+                session.getChiefComplaint(), session.getConversationSummary(), session.getConversationSummary(),
+                session.getRagHitSummary(), session.getUrgency(), session.getUpdatedAt());
+    }
+}

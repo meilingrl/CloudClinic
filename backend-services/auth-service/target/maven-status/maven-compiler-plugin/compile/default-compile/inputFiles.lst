@@ -1,10 +1,12 @@
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/AuthServiceApplication.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/application/AuthApplicationService.java
+/root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/application/PatientInternalLoginService.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/application/ServiceTokenGuard.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/config/AuthSecurityConfig.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/config/Knife4jConfig.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/controller/AuthController.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/controller/InternalAuthController.java
+/root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/controller/InternalPatientAuthController.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/domain/AccountStatus.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/domain/PermissionDefinition.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/domain/PermissionType.java
@@ -16,6 +18,8 @@
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/BindAccountRolesRequest.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/CurrentUserResponse.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/DisableAccountRequest.java
+/root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/InternalPatientLoginRequest.java
+/root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/InternalPatientLoginResponse.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/LoginRequest.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/LoginResponse.java
 /root/work/backend-services/auth-service/src/main/java/com/neusoft/cloudclinic/auth/dto/PermissionMutationResponse.java

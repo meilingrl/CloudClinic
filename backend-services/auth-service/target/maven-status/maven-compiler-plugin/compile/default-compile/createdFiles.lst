@@ -1,6 +1,7 @@
 com/neusoft/cloudclinic/auth/dto/LoginResponse.class
 com/neusoft/cloudclinic/auth/domain/RoleType.class
 com/neusoft/cloudclinic/auth/domain/RoleDefinition.class
+com/neusoft/cloudclinic/auth/controller/InternalPatientAuthController.class
 com/neusoft/cloudclinic/auth/dto/PermissionResponse.class
 com/neusoft/cloudclinic/auth/application/AuthApplicationService.class
 com/neusoft/cloudclinic/auth/domain/PermissionDefinition.class
@@ -9,15 +10,18 @@ com/neusoft/cloudclinic/auth/dto/LoginRequest.class
 com/neusoft/cloudclinic/auth/AuthServiceApplication.class
 com/neusoft/cloudclinic/auth/dto/PermissionMutationResponse.class
 com/neusoft/cloudclinic/auth/dto/DisableAccountRequest.class
+com/neusoft/cloudclinic/auth/dto/InternalPatientLoginRequest.class
 com/neusoft/cloudclinic/auth/security/JsonAuthenticationEntryPoint.class
 com/neusoft/cloudclinic/auth/domain/PermissionType.class
 com/neusoft/cloudclinic/auth/domain/RolePermissionBinding.class
 com/neusoft/cloudclinic/auth/security/CurrentUserAuthenticationToken.class
 com/neusoft/cloudclinic/auth/dto/CurrentUserResponse.class
+com/neusoft/cloudclinic/auth/dto/InternalPatientLoginResponse.class
 com/neusoft/cloudclinic/auth/controller/InternalAuthController.class
 com/neusoft/cloudclinic/auth/dto/RefreshResponse.class
 com/neusoft/cloudclinic/auth/domain/RefreshToken.class
 com/neusoft/cloudclinic/auth/application/ServiceTokenGuard.class
+com/neusoft/cloudclinic/auth/application/PatientInternalLoginService.class
 com/neusoft/cloudclinic/auth/repository/RefreshTokenRepository.class
 com/neusoft/cloudclinic/auth/dto/SwitchRoleResponse.class
 com/neusoft/cloudclinic/auth/repository/PermissionDefinitionRepository.class

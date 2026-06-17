@@ -43,6 +43,7 @@ public class AuthJwtAuthenticationFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
         return path.equals("/api/auth/login")
                 || path.equals("/api/auth/refresh")
+                || path.startsWith("/api/auth/internal/patient/")
                 || path.startsWith("/api/internal/auth/")
                 || path.equals("/swagger-ui.html")
                 || path.startsWith("/swagger-ui/")

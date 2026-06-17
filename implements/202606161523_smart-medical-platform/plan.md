@@ -240,3 +240,29 @@
 | 第二阶段 | R12-R17 | 完成P0医疗闭环：医技、处置、处方AI审核、药房、AI病历、正式病历和病案归档 |
 | 第三阶段 | R18-R22 | 完成退款、退药、发票、日结、影像AI、医技AI报告、AI排班、Prompt/RAG、ops死信治理和完整前端页面 |
 | 第四阶段 | R23 | 补齐自动化验收、演示脚本、部署文档、数据库设计文档、答辩材料和异常场景截图 |
+
+---
+
+## R7 PASSED catalog-service 骨架 + 基础资料管理
+
+结果：`catalog-service` 已作为 Maven 子模块接入，完成科室、员工/医生档案、正式排班、药品、检查/检验/处置项目、处方模板、兼容医生入口、内部排班可用性校验、员工账号绑定/停用联动、Flyway schema/seed、Knife4j、health 与 security/service-token 基础能力；v6 修正员工/医生账号绑定返回时序。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v6.md` 记录 `mvn test` 通过，172 通过、0 失败。
+
+## R7 NEW patient-service 骨架 + 患者档案 + 预问诊
+
+任务：创建 `patient-service`（8103），实现患者档案、患者注册/登录兼容入口、当前患者资料摘要、`GET /api/patient/profile`、`PUT /api/patient/profile`、预问诊会话、多轮 AI 追问、智能分诊结果持久化、预问诊与后续挂号/就诊绑定读模型基础。需同时落地 `POST /api/patient/register`、`POST /api/patient/login`、`GET /api/patient/info`、`POST /api/triage/consult`，并区分正式接口与兼容入口。包含 Outbox/Inbox/Flyway/health/Knife4j，并预留调用 `auth-service` 与 `ai-service`、查询 `catalog-service` 科室/医生推荐的 REST/service-token 边界。
+任务还必须覆盖：患者 JWT 解析写入 `CurrentUserHolder` 后在请求结束清理；`POST /api/patient/login` 仅作为 BFF 代理 auth-service，患者服务不签发第二套 JWT/refresh token；内部 `/api/internal/patient/**` 走 service token guard，scope 至少包含 `patient.preconsultation.bind` 与 `patient.summary.read`；`POST /api/triage/consult` 在 ai-service 未就绪时提供可测试的 mock/degraded 持久化分支；单元与切片测试覆盖 controller、application service、repository/Flyway、auth client、catalog/ai 降级、security 跳过规则、service token guard、Knife4j/health 和模块接入。
+选择理由：患者档案、预问诊和分诊是挂号前入口，下一轮 registration-service 依赖其患者身份、分诊结果和挂号绑定能力；同时需满足原始需求中 `/api/patient/register`、`/api/patient/login`、`/api/patient/info`、`/api/triage/consult` 兼容路径。
+上下文：已完成 `auth-service`、`api-gateway` 和 `catalog-service`。网关已配置 `/api/patient/**`、`/api/triage/**` 路由到 `patient-service`。患者兼容登录必须由 patient-service BFF 调用 auth-service 登录能力，不签发第二套 token；`/api/patient/info` 读取当前 JWT 中 `patientId` 返回患者业务摘要，不替代 `GET /api/auth/me`；AI 输出只作为建议或摘要，患者仍可手动选择科室/医生，分诊结果需保存推荐科室/医生快照与降级状态。
+
+## R8 BLOCKED patient-service 骨架 + 患者档案 + 预问诊
+
+原因：v7 代码审议超限（12轮），coder 拒绝编写测试代码（错误声称有"不要修改测试文件"约束），导致 code_reviewer 一直 REJECTED。生产代码已完成，测试代码完全缺失。
+
+## R8 RETRY patient-service + auth-service 测试补齐
+
+任务：在 v7 已完成的生产代码基础上，补齐 patient-service 完整测试套件和 auth-service 内部患者登录专用测试。patient-service 测试覆盖：controller（兼容注册/登录/info、profile GET/PUT、预问诊创建/追加/查询/分诊、兼容 triage、内部绑定/摘要）、application service（注册唯一性/UNBOUND/密码忽略、profile version 冲突、登录 BFF 手机号→authUsername→service token 调 auth 内部端点、未绑定拒绝、多轮追问状态流转、triage 成功/降级、匿名兼容分诊、绑定读模型）、auth client（请求体/URL/service token/traceId、错误映射）、catalog/AI 降级、security（JWT filter shouldNotFilter、CurrentUserHolder 写入/清理、ServiceTokenGuard、匿名 triage）、Knife4j/health、Maven 模块接入。auth-service 测试覆盖：InternalPatientAuthController（service token guard 拒绝/通过）、PatientInternalLoginService（成功/密码错误/账号禁用/非患者角色/绑定冲突）、DTO 验证。
+
+选择理由：v7 生产代码已完成但测试完全缺失，必须补齐测试才能通过代码审议。测试是详细设计明确要求的交付物。
+
+上下文：patient-service 生产代码 62 个 Java 文件已就绪，auth-service 内部患者登录 4 个文件已就绪。测试目录 `patient-service/src/test/java` 不存在，`auth-service/src/test/java` 中无 `*Patient*Login*` 测试。
