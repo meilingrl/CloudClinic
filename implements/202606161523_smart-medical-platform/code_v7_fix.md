@@ -1,7 +1,7 @@
-# 实现报告（v8）
+# 实现报告（v7_fix）
 
 ## 概述
-已按 v8 详细设计完成 `patient-service` 与 `auth-service` 的测试交付，覆盖 controller、application service、infrastructure client、security、config、DTO 等测试文件。
+已按 v7_fix 详细设计完成 `patient-service` 与 `auth-service` 的测试交付，覆盖 controller、application service、infrastructure client、security、config、DTO 等测试文件。
 
 ## 文件变更清单
 | 操作 | 文件路径 | 说明 |

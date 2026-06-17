@@ -1,4 +1,4 @@
-# 详细设计（v8）
+# 详细设计（v7_fix）
 
 ## 概述
 
@@ -663,7 +663,7 @@ private UserAccount activePatientAccount() {
 - 测试依赖 `spring-boot-starter-test`（JUnit 5 + Mockito + AssertJ）、`spring-security-test`
 - auth-service 测试依赖 `auth-service` 已有的 `ServiceTokenGuard`（`com.neusoft.cloudclinic.auth.application.ServiceTokenGuard`，校验 audience=`auth-service`）
 
-## 修订说明（v8 r1）
+## 修订说明（v7_fix r1）
 
 | 审查意见 | 修改措施 |
 |---------|---------|

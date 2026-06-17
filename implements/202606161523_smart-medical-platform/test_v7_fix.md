@@ -1,14 +1,14 @@
-# 测试报告（v8）
+# 测试报告（v7_fix）
 
 ## 输入
 
-- 详细设计：`/root/work/implements/202606161523_smart-medical-platform/detail_v8.md`
-- 实现报告：`/root/work/implements/202606161523_smart-medical-platform/code_v8.md`
+- 详细设计：`/root/work/implements/202606161523_smart-medical-platform/detail_v7_fix.md`
+- 实现报告：`/root/work/implements/202606161523_smart-medical-platform/code_v7_fix.md`
 - 项目根目录：`/root/work`
 
 ## 测试交付
 
-已确认 v8 详细设计规划的测试文件已写入项目测试目录，覆盖 `patient-service` 与 `auth-service` 的 controller、application service、infrastructure client、security、config、DTO 行为契约。
+已确认 v7_fix 详细设计规划的测试文件已写入项目测试目录，覆盖 `patient-service` 与 `auth-service` 的 controller、application service、infrastructure client、security、config、DTO 行为契约。
 
 首个测试文件：
 
