@@ -282,3 +282,10 @@
 接口：已落地 `POST /api/internal/outpatient/registration-paid-events`、`GET /api/outpatient/visit-cases/{visitCaseId}`、`GET /api/outpatient/visit-cases/by-registration`、`GET /api/outpatient/visit-overviews/mine`、`GET /api/outpatient/doctor/visit-overviews`、`PUT /api/outpatient/visit-cases/{visitCaseId}/initial-consultation`、`POST /api/outpatient/visit-cases/{visitCaseId}/diagnoses`、`POST /api/outpatient/visit-cases/{visitCaseId}/ai-suggestions`、`POST /api/outpatient/visit-cases/{visitCaseId}/medical-orders/confirm`。
 测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v11.md` 记录 `mvn -pl outpatient-service -am test -DskipITs` 通过，outpatient-service 9 通过、0 失败。
 选择理由：`outpatient-service` 是门诊就诊主索引和门诊医嘱事实源；R11 完成后下一轮入口为 `R12 NEW medical-tech-service 骨架 + 检查检验执行`。
+
+## R12 PASSED medical-tech-service 骨架 + 检查检验执行
+
+结果：`medical-tech-service` 已作为 Maven 子模块接入，完成独立 `his_medical_tech` schema、health、Knife4j、JWT 当前用户解析、内部 service-token guard、Outbox/Inbox/Idempotency/Audit 基础表。已实现 `PaymentSucceededEvent` 等价 apply 幂等创建检查/检验任务、检查任务执行流转、检验任务采样后执行流转、AI 初步报告保存与人工复核、最终结果确认，以及最终结果确认后写入 Outbox `MedicalTechTaskCompletedEvent`。
+接口：已落地 `POST /api/internal/medical-tech/payment-succeeded-events`、`GET /api/medical-tech/tasks/{taskId}`、`GET /api/medical-tech/tasks/mine`、`GET /api/medical-tech/tasks`、`POST /api/medical-tech/tasks/{taskId}/sample-collect`、`POST /api/medical-tech/tasks/{taskId}/accept`、`POST /api/medical-tech/tasks/{taskId}/start`、`POST /api/medical-tech/tasks/{taskId}/complete`、`POST /api/medical-tech/tasks/{taskId}/ai-preliminary-reports`、`POST /api/medical-tech/ai-preliminary-reports/{reportId}/review`、`POST /api/medical-tech/tasks/{taskId}/final-result`。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v12.md` 记录 `mvn -pl medical-tech-service -am test -DskipITs` 通过，medical-tech-service 9 通过、0 失败。
+选择理由：`medical-tech-service` 是检查/检验执行和最终结果事实源；R12 完成后下一轮入口为 `R13 NEW treatment-service 骨架 + 处置执行`。

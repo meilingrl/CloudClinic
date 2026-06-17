@@ -1,0 +1,255 @@
+package com.neusoft.cloudclinic.medicaltech.application;
+
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.medicaltech.domain.AiPreliminaryReport;
+import com.neusoft.cloudclinic.medicaltech.domain.AiReportStatus;
+import com.neusoft.cloudclinic.medicaltech.domain.FinalResult;
+import com.neusoft.cloudclinic.medicaltech.domain.MedicalTechTask;
+import com.neusoft.cloudclinic.medicaltech.domain.MedicalTechTaskStatus;
+import com.neusoft.cloudclinic.medicaltech.domain.MedicalTechTaskType;
+import com.neusoft.cloudclinic.medicaltech.dto.AiPreliminaryReportResponse;
+import com.neusoft.cloudclinic.medicaltech.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.CompleteTaskRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.CreateAiPreliminaryReportRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.CreateFinalResultRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.FinalResultResponse;
+import com.neusoft.cloudclinic.medicaltech.dto.MedicalTechTaskResponse;
+import com.neusoft.cloudclinic.medicaltech.dto.ReviewAiReportRequest;
+import com.neusoft.cloudclinic.medicaltech.repository.AiPreliminaryReportRepository;
+import com.neusoft.cloudclinic.medicaltech.repository.FinalResultRepository;
+import com.neusoft.cloudclinic.medicaltech.repository.MedicalTechTaskRepository;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class MedicalTechApplicationService {
+
+    private final MedicalTechTaskRepository taskRepository;
+    private final AiPreliminaryReportRepository aiReportRepository;
+    private final FinalResultRepository finalResultRepository;
+    private final MedicalTechOutboxEventPublisher outboxEventPublisher;
+
+    public MedicalTechApplicationService(MedicalTechTaskRepository taskRepository,
+            AiPreliminaryReportRepository aiReportRepository, FinalResultRepository finalResultRepository,
+            MedicalTechOutboxEventPublisher outboxEventPublisher) {
+        this.taskRepository = taskRepository;
+        this.aiReportRepository = aiReportRepository;
+        this.finalResultRepository = finalResultRepository;
+        this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    @Transactional
+    public MedicalTechTaskResponse applyPaymentSucceeded(ApplyPaymentSucceededEventRequest request) {
+        MedicalTechTaskType taskType = parseSupportedType(request.businessType());
+        return taskRepository.findByPaymentRecordId(request.paymentRecordId())
+                .or(() -> taskRepository.findByChargeBillId(request.chargeBillId()))
+                .map(this::toTaskResponse)
+                .orElseGet(() -> createTask(request, taskType));
+    }
+
+    @Transactional(readOnly = true)
+    public MedicalTechTaskResponse getTask(Long taskId) {
+        return toTaskResponse(requireTask(taskId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<MedicalTechTaskResponse> listMine(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return taskRepository.findByPatientIdOrderByCreatedAtDesc(currentUser.getPatientId()).stream()
+                .map(this::toTaskResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<MedicalTechTaskResponse> listByType(MedicalTechTaskType taskType) {
+        return taskRepository.findByTaskTypeOrderByCreatedAtDesc(taskType).stream()
+                .map(this::toTaskResponse).toList();
+    }
+
+    @Transactional
+    public MedicalTechTaskResponse collectSample(CurrentUserInfo currentUser, Long taskId) {
+        MedicalTechTask task = requireTask(taskId);
+        if (!task.requiresSample()) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "examination task does not require sample");
+        }
+        requireStatus(task, MedicalTechTaskStatus.CREATED);
+        task.setSampleCollectedAt(LocalDateTime.now());
+        task.setSampleCollectorStaffId(staffId(currentUser));
+        task.setStatus(MedicalTechTaskStatus.SAMPLE_COLLECTED);
+        return toTaskResponse(task);
+    }
+
+    @Transactional
+    public MedicalTechTaskResponse accept(CurrentUserInfo currentUser, Long taskId) {
+        MedicalTechTask task = requireTask(taskId);
+        if (task.requiresSample()) {
+            requireStatus(task, MedicalTechTaskStatus.SAMPLE_COLLECTED);
+        } else {
+            requireStatus(task, MedicalTechTaskStatus.CREATED);
+        }
+        task.setAcceptedAt(LocalDateTime.now());
+        task.setAcceptedByStaffId(staffId(currentUser));
+        task.setStatus(MedicalTechTaskStatus.ACCEPTED);
+        return toTaskResponse(task);
+    }
+
+    @Transactional
+    public MedicalTechTaskResponse start(CurrentUserInfo currentUser, Long taskId) {
+        MedicalTechTask task = requireTask(taskId);
+        requireStatus(task, MedicalTechTaskStatus.ACCEPTED);
+        task.setStartedAt(LocalDateTime.now());
+        task.setStartedByStaffId(staffId(currentUser));
+        task.setStatus(MedicalTechTaskStatus.IN_PROGRESS);
+        return toTaskResponse(task);
+    }
+
+    @Transactional
+    public MedicalTechTaskResponse complete(CurrentUserInfo currentUser, Long taskId, CompleteTaskRequest request) {
+        MedicalTechTask task = requireTask(taskId);
+        requireStatus(task, MedicalTechTaskStatus.IN_PROGRESS);
+        task.setCompletedAt(LocalDateTime.now());
+        task.setCompletedByStaffId(staffId(currentUser));
+        task.setExecutionSummary(request.executionSummary());
+        task.setStatus(MedicalTechTaskStatus.COMPLETED);
+        return toTaskResponse(task);
+    }
+
+    @Transactional
+    public AiPreliminaryReportResponse createAiReport(Long taskId, CreateAiPreliminaryReportRequest request) {
+        requireTask(taskId);
+        AiPreliminaryReport report = new AiPreliminaryReport();
+        report.setTaskId(taskId);
+        report.setReportContent(request.reportContent());
+        report.setSource(request.source() == null || request.source().isBlank() ? "mock-ai" : request.source());
+        report.setStatus(AiReportStatus.PENDING_REVIEW);
+        aiReportRepository.save(report);
+        return toAiReportResponse(report);
+    }
+
+    @Transactional
+    public AiPreliminaryReportResponse reviewAiReport(CurrentUserInfo currentUser, Long reportId,
+            ReviewAiReportRequest request) {
+        AiPreliminaryReport report = aiReportRepository.findById(reportId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (report.getStatus() != AiReportStatus.PENDING_REVIEW) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        report.setStatus(Boolean.TRUE.equals(request.approved()) ? AiReportStatus.APPROVED : AiReportStatus.REJECTED);
+        report.setReviewComment(request.reviewComment());
+        report.setReviewedAt(LocalDateTime.now());
+        report.setReviewedByStaffId(staffId(currentUser));
+        return toAiReportResponse(report);
+    }
+
+    @Transactional
+    public FinalResultResponse confirmFinalResult(CurrentUserInfo currentUser, Long taskId,
+            CreateFinalResultRequest request) {
+        MedicalTechTask task = requireTask(taskId);
+        requireStatus(task, MedicalTechTaskStatus.COMPLETED);
+        if (finalResultRepository.findByTaskId(taskId).isPresent()) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        FinalResult result = new FinalResult();
+        result.setTaskId(taskId);
+        result.setResultContent(request.resultContent());
+        result.setConclusion(request.conclusion());
+        result.setConfirmedByStaffId(staffId(currentUser));
+        result.setConfirmedAt(LocalDateTime.now());
+        finalResultRepository.save(result);
+        task.setStatus(MedicalTechTaskStatus.FINAL_RESULT_CONFIRMED);
+        publishTaskCompleted(task, result);
+        return toFinalResultResponse(result);
+    }
+
+    private MedicalTechTaskResponse createTask(ApplyPaymentSucceededEventRequest request,
+            MedicalTechTaskType taskType) {
+        MedicalTechTask task = new MedicalTechTask();
+        task.setTaskNo("MT" + UUID.randomUUID().toString().replace("-", "").substring(0, 22));
+        task.setTaskType(taskType);
+        task.setStatus(MedicalTechTaskStatus.CREATED);
+        task.setMedicalOrderId(request.medicalOrderId() == null ? request.businessId() : request.medicalOrderId());
+        task.setVisitCaseId(request.visitCaseId());
+        task.setRegistrationId(request.registrationId());
+        task.setPatientId(request.patientId());
+        task.setChargeBillId(request.chargeBillId());
+        task.setPaymentRecordId(request.paymentRecordId());
+        task.setItemId(request.itemId());
+        task.setItemName(request.itemName() == null || request.itemName().isBlank()
+                ? defaultItemName(taskType) : request.itemName());
+        taskRepository.save(task);
+        return toTaskResponse(task);
+    }
+
+    private MedicalTechTaskType parseSupportedType(String businessType) {
+        try {
+            MedicalTechTaskType taskType = MedicalTechTaskType.valueOf(businessType);
+            if (taskType == MedicalTechTaskType.EXAMINATION || taskType == MedicalTechTaskType.LAB_TEST) {
+                return taskType;
+            }
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported medical tech payment type");
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported medical tech payment type");
+    }
+
+    private String defaultItemName(MedicalTechTaskType taskType) {
+        return taskType == MedicalTechTaskType.EXAMINATION ? "检查项目" : "检验项目";
+    }
+
+    private MedicalTechTask requireTask(Long taskId) {
+        return taskRepository.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private void requireStatus(MedicalTechTask task, MedicalTechTaskStatus expected) {
+        if (task.getStatus() != expected) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private Long staffId(CurrentUserInfo currentUser) {
+        return currentUser == null ? null : currentUser.getStaffId();
+    }
+
+    private void publishTaskCompleted(MedicalTechTask task, FinalResult result) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("medicalTechTaskId", task.getId());
+        payload.put("taskType", task.getTaskType().name());
+        payload.put("medicalOrderId", task.getMedicalOrderId());
+        payload.put("visitCaseId", task.getVisitCaseId());
+        payload.put("registrationId", task.getRegistrationId());
+        payload.put("patientId", task.getPatientId());
+        payload.put("finalResultId", result.getId());
+        payload.put("conclusion", result.getConclusion());
+        payload.put("confirmedAt", result.getConfirmedAt().toString());
+        outboxEventPublisher.publish("MedicalTechTaskCompletedEvent", "MedicalTechTask", task.getId(),
+                task.getVersion(), "medical-tech.task.completed.v1", payload);
+    }
+
+    private MedicalTechTaskResponse toTaskResponse(MedicalTechTask task) {
+        return new MedicalTechTaskResponse(task.getId(), task.getTaskNo(), task.getTaskType(), task.getStatus(),
+                task.getMedicalOrderId(), task.getVisitCaseId(), task.getRegistrationId(), task.getPatientId(),
+                task.getChargeBillId(), task.getPaymentRecordId(), task.getItemId(), task.getItemName(),
+                task.getSampleCollectedAt(), task.getAcceptedAt(), task.getStartedAt(), task.getCompletedAt(),
+                task.getExecutionSummary(), task.getVersion());
+    }
+
+    private AiPreliminaryReportResponse toAiReportResponse(AiPreliminaryReport report) {
+        return new AiPreliminaryReportResponse(report.getId(), report.getTaskId(), report.getReportContent(),
+                report.getSource(), report.getStatus(), report.getReviewComment(), report.getReviewedByStaffId(),
+                report.getReviewedAt(), report.getVersion());
+    }
+
+    private FinalResultResponse toFinalResultResponse(FinalResult result) {
+        return new FinalResultResponse(result.getId(), result.getTaskId(), result.getResultContent(),
+                result.getConclusion(), result.getConfirmedByStaffId(), result.getConfirmedAt(),
+                result.getVersion());
+    }
+}
