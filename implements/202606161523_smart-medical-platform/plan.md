@@ -275,3 +275,10 @@
 实时通道：`/ws/notifications` 继续经 R5 `api-gateway` 代理到 `notification-service:8113`；握手支持 query `access_token`、`Authorization: Bearer` 和 `Sec-WebSocket-Protocol: bearer.{token}`。`PermissionChangedEvent` 仍走 `/ws/session-control`，不写通知表；AI 高风险通知后续由 `ai-service` 派生通知请求。
 测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v10.md` 记录 `mvn -pl notification-service -am test -DskipITs` 与后端 `mvn test -DskipITs` 均通过。
 选择理由：P0 验收要求 `/ws/notifications` 与 `/ws/session-control` 两条通道可用；R10 完成后下一轮入口为 `R11 NEW outpatient-service 骨架 + VisitCase基础 + 初诊 + 诊断`。
+
+## R11 PASSED outpatient-service 骨架 + VisitCase基础 + 初诊 + 诊断
+
+结果：`outpatient-service` 已作为 Maven 子模块接入，完成独立 `his_outpatient` schema、health、Knife4j、JWT 当前用户解析、内部 service-token guard、Outbox/Inbox/Idempotency/Audit 基础表。已实现 `VisitCase` 主索引、`RegistrationPaidEvent` 等价 apply 幂等创建、`VisitCase`/`VisitOverview` 基础查询、初诊记录、诊断记录、AI 诊断/医嘱建议草稿，以及医生确认医嘱后写入 Outbox `MedicalOrderConfirmedEvent`。
+接口：已落地 `POST /api/internal/outpatient/registration-paid-events`、`GET /api/outpatient/visit-cases/{visitCaseId}`、`GET /api/outpatient/visit-cases/by-registration`、`GET /api/outpatient/visit-overviews/mine`、`GET /api/outpatient/doctor/visit-overviews`、`PUT /api/outpatient/visit-cases/{visitCaseId}/initial-consultation`、`POST /api/outpatient/visit-cases/{visitCaseId}/diagnoses`、`POST /api/outpatient/visit-cases/{visitCaseId}/ai-suggestions`、`POST /api/outpatient/visit-cases/{visitCaseId}/medical-orders/confirm`。
+测试：`/root/work/implements/202606161523_smart-medical-platform/verify_v11.md` 记录 `mvn -pl outpatient-service -am test -DskipITs` 通过，outpatient-service 9 通过、0 失败。
+选择理由：`outpatient-service` 是门诊就诊主索引和门诊医嘱事实源；R11 完成后下一轮入口为 `R12 NEW medical-tech-service 骨架 + 检查检验执行`。

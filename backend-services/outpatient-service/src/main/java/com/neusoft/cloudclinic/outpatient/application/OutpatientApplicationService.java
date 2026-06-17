@@ -1,0 +1,241 @@
+package com.neusoft.cloudclinic.outpatient.application;
+
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import com.neusoft.cloudclinic.outpatient.domain.AiSuggestionDraft;
+import com.neusoft.cloudclinic.outpatient.domain.AiSuggestionStatus;
+import com.neusoft.cloudclinic.outpatient.domain.DiagnosisRecord;
+import com.neusoft.cloudclinic.outpatient.domain.InitialConsultationRecord;
+import com.neusoft.cloudclinic.outpatient.domain.MedicalOrder;
+import com.neusoft.cloudclinic.outpatient.domain.VisitCase;
+import com.neusoft.cloudclinic.outpatient.domain.VisitCaseStatus;
+import com.neusoft.cloudclinic.outpatient.dto.AiSuggestionDraftResponse;
+import com.neusoft.cloudclinic.outpatient.dto.ApplyRegistrationPaidEventRequest;
+import com.neusoft.cloudclinic.outpatient.dto.ConfirmMedicalOrderRequest;
+import com.neusoft.cloudclinic.outpatient.dto.CreateAiSuggestionDraftRequest;
+import com.neusoft.cloudclinic.outpatient.dto.DiagnosisResponse;
+import com.neusoft.cloudclinic.outpatient.dto.InitialConsultationResponse;
+import com.neusoft.cloudclinic.outpatient.dto.MedicalOrderResponse;
+import com.neusoft.cloudclinic.outpatient.dto.SaveDiagnosisRequest;
+import com.neusoft.cloudclinic.outpatient.dto.SaveInitialConsultationRequest;
+import com.neusoft.cloudclinic.outpatient.dto.VisitCaseResponse;
+import com.neusoft.cloudclinic.outpatient.dto.VisitOverviewResponse;
+import com.neusoft.cloudclinic.outpatient.repository.AiSuggestionDraftRepository;
+import com.neusoft.cloudclinic.outpatient.repository.DiagnosisRecordRepository;
+import com.neusoft.cloudclinic.outpatient.repository.InitialConsultationRecordRepository;
+import com.neusoft.cloudclinic.outpatient.repository.MedicalOrderRepository;
+import com.neusoft.cloudclinic.outpatient.repository.VisitCaseRepository;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class OutpatientApplicationService {
+
+    private final VisitCaseRepository visitCaseRepository;
+    private final InitialConsultationRecordRepository initialRepository;
+    private final DiagnosisRecordRepository diagnosisRepository;
+    private final AiSuggestionDraftRepository aiSuggestionRepository;
+    private final MedicalOrderRepository medicalOrderRepository;
+    private final OutpatientOutboxEventPublisher outboxEventPublisher;
+
+    public OutpatientApplicationService(VisitCaseRepository visitCaseRepository,
+            InitialConsultationRecordRepository initialRepository,
+            DiagnosisRecordRepository diagnosisRepository,
+            AiSuggestionDraftRepository aiSuggestionRepository,
+            MedicalOrderRepository medicalOrderRepository,
+            OutpatientOutboxEventPublisher outboxEventPublisher) {
+        this.visitCaseRepository = visitCaseRepository;
+        this.initialRepository = initialRepository;
+        this.diagnosisRepository = diagnosisRepository;
+        this.aiSuggestionRepository = aiSuggestionRepository;
+        this.medicalOrderRepository = medicalOrderRepository;
+        this.outboxEventPublisher = outboxEventPublisher;
+    }
+
+    @Transactional
+    public VisitCaseResponse applyRegistrationPaid(ApplyRegistrationPaidEventRequest request) {
+        return visitCaseRepository.findByRegistrationId(request.registrationId())
+                .map(this::toVisitCaseResponse)
+                .orElseGet(() -> createVisitCase(request));
+    }
+
+    @Transactional(readOnly = true)
+    public VisitCaseResponse getVisitCase(Long visitCaseId) {
+        return toVisitCaseResponse(requireVisitCase(visitCaseId));
+    }
+
+    @Transactional(readOnly = true)
+    public VisitCaseResponse getByRegistration(Long registrationId) {
+        return visitCaseRepository.findByRegistrationId(registrationId)
+                .map(this::toVisitCaseResponse)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    @Transactional(readOnly = true)
+    public List<VisitOverviewResponse> listMine(CurrentUserInfo currentUser) {
+        Long patientId = requirePatientId(currentUser);
+        return visitCaseRepository.findByPatientIdOrderByCreatedAtDesc(patientId).stream()
+                .map(this::toOverview).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<VisitOverviewResponse> listDoctorVisits(CurrentUserInfo currentUser) {
+        Long profileId = requireDoctorProfileId(currentUser);
+        return visitCaseRepository.findByDoctorProfileIdOrderByCreatedAtDesc(profileId).stream()
+                .map(this::toOverview).toList();
+    }
+
+    @Transactional
+    public InitialConsultationResponse saveInitial(Long visitCaseId, SaveInitialConsultationRequest request) {
+        requireVisitCase(visitCaseId);
+        InitialConsultationRecord record = initialRepository.findByVisitCaseId(visitCaseId)
+                .orElseGet(InitialConsultationRecord::new);
+        record.setVisitCaseId(visitCaseId);
+        record.setChiefComplaint(request.chiefComplaint());
+        record.setPresentIllness(request.presentIllness());
+        record.setPhysicalExam(request.physicalExam());
+        initialRepository.save(record);
+        return toInitialResponse(record);
+    }
+
+    @Transactional
+    public DiagnosisResponse saveDiagnosis(CurrentUserInfo currentUser, Long visitCaseId,
+            SaveDiagnosisRequest request) {
+        requireVisitCase(visitCaseId);
+        DiagnosisRecord record = new DiagnosisRecord();
+        record.setVisitCaseId(visitCaseId);
+        record.setDiagnosisCode(request.diagnosisCode());
+        record.setDiagnosisName(request.diagnosisName());
+        record.setPrimaryDiagnosis(request.primaryDiagnosis());
+        record.setDoctorStaffId(currentUser == null ? null : currentUser.getStaffId());
+        diagnosisRepository.save(record);
+        return toDiagnosisResponse(record);
+    }
+
+    @Transactional
+    public AiSuggestionDraftResponse createAiSuggestionDraft(Long visitCaseId,
+            CreateAiSuggestionDraftRequest request) {
+        requireVisitCase(visitCaseId);
+        AiSuggestionDraft draft = new AiSuggestionDraft();
+        draft.setVisitCaseId(visitCaseId);
+        draft.setSuggestionType(request.suggestionType());
+        draft.setContentJson(request.contentJson());
+        draft.setSource(request.source() == null || request.source().isBlank() ? "mock-ai" : request.source());
+        draft.setStatus(AiSuggestionStatus.DRAFT);
+        aiSuggestionRepository.save(draft);
+        return toAiSuggestionResponse(draft);
+    }
+
+    @Transactional
+    public MedicalOrderResponse confirmMedicalOrder(CurrentUserInfo currentUser, Long visitCaseId,
+            ConfirmMedicalOrderRequest request) {
+        VisitCase visitCase = requireVisitCase(visitCaseId);
+        MedicalOrder order = new MedicalOrder();
+        order.setVisitCaseId(visitCaseId);
+        order.setOrderType(request.orderType());
+        order.setItemId(request.itemId());
+        order.setItemName(request.itemName());
+        order.setQuantity(request.quantity());
+        order.setInstructions(request.instructions());
+        order.setConfirmedByStaffId(currentUser == null ? null : currentUser.getStaffId());
+        medicalOrderRepository.save(order);
+        visitCase.setStatus(VisitCaseStatus.ORDER_CONFIRMED);
+        publishMedicalOrderConfirmed(visitCase, order);
+        return toMedicalOrderResponse(order);
+    }
+
+    private VisitCaseResponse createVisitCase(ApplyRegistrationPaidEventRequest request) {
+        VisitCase visitCase = new VisitCase();
+        visitCase.setVisitNo("VIS" + UUID.randomUUID().toString().replace("-", "").substring(0, 20));
+        visitCase.setRegistrationId(request.registrationId());
+        visitCase.setPatientId(request.patientId());
+        visitCase.setDepartmentId(request.departmentId());
+        visitCase.setDepartmentName(request.departmentName());
+        visitCase.setDoctorProfileId(request.doctorProfileId());
+        visitCase.setDoctorStaffId(request.doctorStaffId());
+        visitCase.setDoctorName(request.doctorName());
+        visitCase.setAppointmentDate(request.appointmentDate());
+        visitCase.setChargeBillId(request.chargeBillId());
+        visitCase.setStatus(VisitCaseStatus.WAITING);
+        visitCaseRepository.save(visitCase);
+        return toVisitCaseResponse(visitCase);
+    }
+
+    private void publishMedicalOrderConfirmed(VisitCase visitCase, MedicalOrder order) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("medicalOrderId", order.getId());
+        payload.put("visitCaseId", visitCase.getId());
+        payload.put("patientId", visitCase.getPatientId());
+        payload.put("registrationId", visitCase.getRegistrationId());
+        payload.put("departmentId", visitCase.getDepartmentId());
+        payload.put("doctorProfileId", visitCase.getDoctorProfileId());
+        payload.put("orderType", order.getOrderType().name());
+        payload.put("itemId", order.getItemId());
+        payload.put("itemName", order.getItemName());
+        payload.put("quantity", order.getQuantity());
+        outboxEventPublisher.publish("MedicalOrderConfirmedEvent", "MedicalOrder", order.getId(),
+                order.getVersion(), "medical-order.confirmed.v1", payload);
+    }
+
+    private VisitCase requireVisitCase(Long visitCaseId) {
+        return visitCaseRepository.findById(visitCaseId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private Long requirePatientId(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return currentUser.getPatientId();
+    }
+
+    private Long requireDoctorProfileId(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getProfileId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return currentUser.getProfileId();
+    }
+
+    private VisitOverviewResponse toOverview(VisitCase visitCase) {
+        return new VisitOverviewResponse(visitCase.getId(), visitCase.getVisitNo(), visitCase.getRegistrationId(),
+                visitCase.getPatientId(), visitCase.getDepartmentId(), visitCase.getDepartmentName(),
+                visitCase.getDoctorProfileId(), visitCase.getDoctorName(), visitCase.getAppointmentDate(),
+                visitCase.getStatus(), initialRepository.findByVisitCaseId(visitCase.getId()).isPresent(),
+                diagnosisRepository.findByVisitCaseIdOrderByIdAsc(visitCase.getId()).size(),
+                medicalOrderRepository.findByVisitCaseIdOrderByIdAsc(visitCase.getId()).size());
+    }
+
+    private VisitCaseResponse toVisitCaseResponse(VisitCase visitCase) {
+        return new VisitCaseResponse(visitCase.getId(), visitCase.getVisitNo(), visitCase.getRegistrationId(),
+                visitCase.getPatientId(), visitCase.getDepartmentId(), visitCase.getDepartmentName(),
+                visitCase.getDoctorProfileId(), visitCase.getDoctorStaffId(), visitCase.getDoctorName(),
+                visitCase.getAppointmentDate(), visitCase.getChargeBillId(), visitCase.getStatus(),
+                visitCase.getVersion());
+    }
+
+    private InitialConsultationResponse toInitialResponse(InitialConsultationRecord record) {
+        return new InitialConsultationResponse(record.getId(), record.getVisitCaseId(), record.getChiefComplaint(),
+                record.getPresentIllness(), record.getPhysicalExam(), record.getVersion());
+    }
+
+    private DiagnosisResponse toDiagnosisResponse(DiagnosisRecord record) {
+        return new DiagnosisResponse(record.getId(), record.getVisitCaseId(), record.getDiagnosisCode(),
+                record.getDiagnosisName(), record.isPrimaryDiagnosis(), record.getDoctorStaffId(), record.getVersion());
+    }
+
+    private AiSuggestionDraftResponse toAiSuggestionResponse(AiSuggestionDraft draft) {
+        return new AiSuggestionDraftResponse(draft.getId(), draft.getVisitCaseId(), draft.getSuggestionType(),
+                draft.getContentJson(), draft.getSource(), draft.getStatus(), draft.getVersion());
+    }
+
+    private MedicalOrderResponse toMedicalOrderResponse(MedicalOrder order) {
+        return new MedicalOrderResponse(order.getId(), order.getVisitCaseId(), order.getOrderType(),
+                order.getItemId(), order.getItemName(), order.getQuantity(), order.getInstructions(),
+                order.getConfirmedByStaffId(), order.getVersion());
+    }
+}
