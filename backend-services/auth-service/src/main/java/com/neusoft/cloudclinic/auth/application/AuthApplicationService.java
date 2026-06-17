@@ -1,0 +1,433 @@
+package com.neusoft.cloudclinic.auth.application;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.auth.domain.AccountStatus;
+import com.neusoft.cloudclinic.auth.domain.PermissionDefinition;
+import com.neusoft.cloudclinic.auth.domain.RefreshToken;
+import com.neusoft.cloudclinic.auth.domain.RoleDefinition;
+import com.neusoft.cloudclinic.auth.domain.RolePermissionBinding;
+import com.neusoft.cloudclinic.auth.domain.UserAccount;
+import com.neusoft.cloudclinic.auth.dto.BindAccountRolesRequest;
+import com.neusoft.cloudclinic.auth.dto.CurrentUserResponse;
+import com.neusoft.cloudclinic.auth.dto.DisableAccountRequest;
+import com.neusoft.cloudclinic.auth.dto.LoginRequest;
+import com.neusoft.cloudclinic.auth.dto.LoginResponse;
+import com.neusoft.cloudclinic.auth.dto.PermissionMutationResponse;
+import com.neusoft.cloudclinic.auth.dto.PermissionResponse;
+import com.neusoft.cloudclinic.auth.dto.RefreshRequest;
+import com.neusoft.cloudclinic.auth.dto.RefreshResponse;
+import com.neusoft.cloudclinic.auth.dto.ReplaceRolePermissionsRequest;
+import com.neusoft.cloudclinic.auth.dto.SwitchRoleRequest;
+import com.neusoft.cloudclinic.auth.dto.SwitchRoleResponse;
+import com.neusoft.cloudclinic.auth.event.PermissionChangedEventPayload;
+import com.neusoft.cloudclinic.auth.repository.PermissionDefinitionRepository;
+import com.neusoft.cloudclinic.auth.repository.RefreshTokenRepository;
+import com.neusoft.cloudclinic.auth.repository.RoleDefinitionRepository;
+import com.neusoft.cloudclinic.auth.repository.RolePermissionBindingRepository;
+import com.neusoft.cloudclinic.auth.repository.UserAccountRepository;
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.domain.OutboxEvent;
+import com.neusoft.cloudclinic.common.domain.OutboxStatus;
+import com.neusoft.cloudclinic.common.event.EventEnvelope;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.OutboxEventRepository;
+import com.neusoft.cloudclinic.common.security.JwtProperties;
+import com.neusoft.cloudclinic.common.security.JwtTokenProvider;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+@Service
+public class AuthApplicationService {
+
+    private static final String TOKEN_TYPE = "Bearer";
+    private static final String PERMISSION_CHANGED_EVENT = "PermissionChangedEvent";
+
+    private final UserAccountRepository userAccountRepository;
+    private final RoleDefinitionRepository roleDefinitionRepository;
+    private final PermissionDefinitionRepository permissionDefinitionRepository;
+    private final RolePermissionBindingRepository rolePermissionBindingRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final OutboxEventRepository outboxEventRepository;
+    private final JwtTokenProvider jwtTokenProvider;
+    private final JwtProperties jwtProperties;
+    private final PasswordEncoder passwordEncoder;
+    private final ObjectMapper objectMapper;
+
+    public AuthApplicationService(UserAccountRepository userAccountRepository,
+            RoleDefinitionRepository roleDefinitionRepository,
+            PermissionDefinitionRepository permissionDefinitionRepository,
+            RolePermissionBindingRepository rolePermissionBindingRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            OutboxEventRepository outboxEventRepository,
+            JwtTokenProvider jwtTokenProvider,
+            JwtProperties jwtProperties,
+            PasswordEncoder passwordEncoder,
+            ObjectMapper objectMapper) {
+        this.userAccountRepository = userAccountRepository;
+        this.roleDefinitionRepository = roleDefinitionRepository;
+        this.permissionDefinitionRepository = permissionDefinitionRepository;
+        this.rolePermissionBindingRepository = rolePermissionBindingRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.outboxEventRepository = outboxEventRepository;
+        this.jwtTokenProvider = jwtTokenProvider;
+        this.jwtProperties = jwtProperties;
+        this.passwordEncoder = passwordEncoder;
+        this.objectMapper = objectMapper;
+    }
+
+    @Transactional
+    public LoginResponse login(LoginRequest request) {
+        UserAccount account = userAccountRepository.findByUsername(request.getUsername())
+                .orElseThrow(() -> new BusinessException(ErrorCode.AUTH_REQUIRED));
+        if (!passwordEncoder.matches(request.getPassword(), account.getPasswordHash())) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        ensureActive(account);
+        String activeRole = resolveDefaultRole(account);
+        ensureRoleEnabled(activeRole);
+        RefreshToken refreshToken = createRefreshToken(account);
+
+        LoginResponse response = new LoginResponse();
+        response.setAccessToken(generateAccessToken(account, activeRole));
+        response.setRefreshToken(refreshToken.getToken());
+        response.setTokenType(TOKEN_TYPE);
+        response.setExpiresIn(jwtProperties.getAccessTokenTtlSeconds());
+        response.setActiveRole(activeRole);
+        response.setRoles(new LinkedHashSet<>(account.getRoles()));
+        response.setPermissionsVersion(valueOrZero(account.getPermissionsVersion()));
+        response.setTokenVersion(valueOrZero(account.getTokenVersion()));
+        return response;
+    }
+
+    @Transactional
+    public SwitchRoleResponse switchRole(Long accountId, SwitchRoleRequest request) {
+        UserAccount account = loadAccount(accountId);
+        ensureActive(account);
+        account.switchDefaultRole(request.getTargetRole());
+        ensureRoleEnabled(request.getTargetRole());
+
+        SwitchRoleResponse response = new SwitchRoleResponse();
+        response.setAccessToken(generateAccessToken(account, request.getTargetRole()));
+        response.setTokenType(TOKEN_TYPE);
+        response.setExpiresIn(jwtProperties.getAccessTokenTtlSeconds());
+        response.setActiveRole(request.getTargetRole());
+        response.setPermissionsVersion(valueOrZero(account.getPermissionsVersion()));
+        response.setTokenVersion(valueOrZero(account.getTokenVersion()));
+        return response;
+    }
+
+    @Transactional
+    public RefreshResponse refresh(RefreshRequest request) {
+        RefreshToken oldToken = refreshTokenRepository.findByToken(request.getRefreshToken())
+                .orElseThrow(() -> new BusinessException(ErrorCode.AUTH_REQUIRED));
+        if (Boolean.TRUE.equals(oldToken.getRevoked())) {
+            throw new BusinessException(ErrorCode.TOKEN_REVOKED);
+        }
+        if (oldToken.getExpiresAt() == null || !oldToken.getExpiresAt().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(ErrorCode.TOKEN_EXPIRED);
+        }
+
+        UserAccount account = loadAccount(oldToken.getAccountId());
+        ensureActive(account);
+        if (!Objects.equals(oldToken.getTokenVersion(), account.getTokenVersion())) {
+            throw new BusinessException(ErrorCode.TOKEN_REVOKED);
+        }
+        oldToken.revoke();
+        RefreshToken newToken = createRefreshToken(account);
+        String activeRole = resolveDefaultRole(account);
+        ensureRoleEnabled(activeRole);
+
+        RefreshResponse response = new RefreshResponse();
+        response.setAccessToken(generateAccessToken(account, activeRole));
+        response.setRefreshToken(newToken.getToken());
+        response.setTokenType(TOKEN_TYPE);
+        response.setExpiresIn(jwtProperties.getAccessTokenTtlSeconds());
+        response.setActiveRole(activeRole);
+        response.setPermissionsVersion(valueOrZero(account.getPermissionsVersion()));
+        response.setTokenVersion(valueOrZero(account.getTokenVersion()));
+        return response;
+    }
+
+    @Transactional
+    public void logout(Long accountId) {
+        revokeActiveRefreshTokens(accountId);
+    }
+
+    @Transactional(readOnly = true)
+    public CurrentUserResponse me(Long accountId, String activeRole) {
+        UserAccount account = loadAccount(accountId);
+        CurrentUserResponse response = new CurrentUserResponse();
+        response.setAccountId(account.getAccountId());
+        response.setUsername(account.getUsername());
+        response.setActiveRole(activeRole);
+        response.setRoles(new LinkedHashSet<>(account.getRoles()));
+        response.setPatientId(account.getPatientId());
+        response.setStaffId(account.getStaffId());
+        response.setDepartmentId(account.getDepartmentId());
+        response.setProfileId(account.getProfileId());
+        response.setTenant(account.getTenant());
+        response.setAccountStatus(account.getAccountStatus() == null ? null : account.getAccountStatus().name());
+        response.setPermissionsVersion(valueOrZero(account.getPermissionsVersion()));
+        response.setTokenVersion(valueOrZero(account.getTokenVersion()));
+        return response;
+    }
+
+    @Transactional(readOnly = true)
+    public PermissionResponse permissions(Long accountId, String activeRole) {
+        UserAccount account = loadAccount(accountId);
+        ensureActive(account);
+        if (!account.hasRole(activeRole)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        PermissionResponse response = new PermissionResponse();
+        response.setActiveRole(activeRole);
+        response.setPermissions(resolveEnabledPermissions(activeRole));
+        response.setPermissionsVersion(valueOrZero(account.getPermissionsVersion()));
+        return response;
+    }
+
+    @Transactional
+    public PermissionMutationResponse bindAccountRoles(Long accountId,
+            BindAccountRolesRequest request, String reason) {
+        UserAccount account = loadAccount(accountId);
+        validateEnabledRoles(request.getRoles());
+        if (!request.getRoles().contains(request.getDefaultRole())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+
+        Set<String> oldRoles = new HashSet<>(account.getRoles());
+        String oldDefaultRole = account.getDefaultRole();
+        boolean rolesChanged = !oldRoles.equals(request.getRoles());
+        boolean defaultRoleChanged = !Objects.equals(oldDefaultRole, request.getDefaultRole());
+        boolean identityChanged = !Objects.equals(account.getPatientId(), request.getPatientId())
+                || !Objects.equals(account.getStaffId(), request.getStaffId())
+                || !Objects.equals(account.getDepartmentId(), request.getDepartmentId())
+                || !Objects.equals(account.getProfileId(), request.getProfileId())
+                || !Objects.equals(account.getTenant(), request.getTenant());
+
+        if (rolesChanged || defaultRoleChanged || identityChanged) {
+            account.setRoles(request.getRoles());
+            account.setDefaultRole(request.getDefaultRole());
+            account.setPatientId(request.getPatientId());
+            account.setStaffId(request.getStaffId());
+            account.setDepartmentId(request.getDepartmentId());
+            account.setProfileId(request.getProfileId());
+            account.setTenant(request.getTenant());
+            account.increaseTokenVersion();
+            revokeActiveRefreshTokens(account.getAccountId());
+        }
+        if (rolesChanged || defaultRoleChanged) {
+            long oldVersion = valueOrZero(account.getPermissionsVersion());
+            long newVersion = account.increasePermissionsVersion();
+            publishPermissionChanged(account, request.getRoles(), oldVersion, newVersion, reason);
+        }
+        return mutationResponse(List.of(account.getAccountId()));
+    }
+
+    @Transactional
+    public PermissionMutationResponse disableAccount(Long accountId, DisableAccountRequest request) {
+        UserAccount account = loadAccount(accountId);
+        long oldVersion = valueOrZero(account.getPermissionsVersion());
+        account.disable();
+        account.increaseTokenVersion();
+        long newVersion = account.increasePermissionsVersion();
+        revokeActiveRefreshTokens(account.getAccountId());
+        publishPermissionChanged(account, account.getRoles(), oldVersion, newVersion, request.getReason());
+        return mutationResponse(List.of(account.getAccountId()));
+    }
+
+    @Transactional
+    public PermissionMutationResponse replaceRolePermissions(String roleCode,
+            ReplaceRolePermissionsRequest request) {
+        ensureRoleEnabled(roleCode);
+        validateEnabledPermissions(request.getPermissionCodes());
+
+        Set<String> existing = rolePermissionBindingRepository.findByRoleCode(roleCode).stream()
+                .map(RolePermissionBinding::getPermissionCode)
+                .collect(Collectors.toSet());
+        if (existing.equals(request.getPermissionCodes())) {
+            return mutationResponse(List.of());
+        }
+
+        rolePermissionBindingRepository.deleteByRoleCode(roleCode);
+        for (String permissionCode : request.getPermissionCodes()) {
+            RolePermissionBinding binding = new RolePermissionBinding();
+            binding.setRoleCode(roleCode);
+            binding.setPermissionCode(permissionCode);
+            rolePermissionBindingRepository.save(binding);
+        }
+
+        List<UserAccount> accounts = userAccountRepository.findByRoleCode(roleCode);
+        List<Long> affectedIds = new ArrayList<>();
+        for (UserAccount account : accounts) {
+            long oldVersion = valueOrZero(account.getPermissionsVersion());
+            long newVersion = account.increasePermissionsVersion();
+            publishPermissionChanged(account, Set.of(roleCode), oldVersion, newVersion, request.getReason());
+            affectedIds.add(account.getAccountId());
+        }
+        return mutationResponse(affectedIds);
+    }
+
+    private UserAccount loadAccount(Long accountId) {
+        return userAccountRepository.findByAccountId(accountId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    private List<String> resolveEnabledPermissions(Collection<String> roleCodes) {
+        if (roleCodes == null || roleCodes.isEmpty()) {
+            return List.of();
+        }
+        List<RolePermissionBinding> bindings = rolePermissionBindingRepository.findByRoleCodeIn(roleCodes);
+        Set<String> permissionCodes = bindings.stream()
+                .map(RolePermissionBinding::getPermissionCode)
+                .collect(Collectors.toSet());
+        if (permissionCodes.isEmpty()) {
+            return List.of();
+        }
+        return permissionDefinitionRepository.findByPermissionCodeIn(permissionCodes).stream()
+                .filter(PermissionDefinition::isEnabled)
+                .map(PermissionDefinition::getPermissionCode)
+                .sorted()
+                .toList();
+    }
+
+    private List<String> resolveEnabledPermissions(String roleCode) {
+        return resolveEnabledPermissions(Set.of(roleCode));
+    }
+
+    private String generateAccessToken(UserAccount account, String activeRole) {
+        return jwtTokenProvider.generateAccessToken(account.getAccountId(), activeRole,
+                new LinkedHashSet<>(account.getRoles()), account.getPatientId(), account.getStaffId(),
+                account.getDepartmentId(), account.getProfileId(), account.getTenant(),
+                valueOrZero(account.getPermissionsVersion()), valueOrZero(account.getTokenVersion()));
+    }
+
+    private RefreshToken createRefreshToken(UserAccount account) {
+        RefreshToken refreshToken = new RefreshToken();
+        refreshToken.setAccountId(account.getAccountId());
+        refreshToken.setToken(UUID.randomUUID().toString());
+        refreshToken.setExpiresAt(LocalDateTime.now().plusSeconds(jwtProperties.getRefreshTokenTtlSeconds()));
+        refreshToken.setRevoked(false);
+        refreshToken.setTokenVersion(valueOrZero(account.getTokenVersion()));
+        return refreshTokenRepository.save(refreshToken);
+    }
+
+    private void publishPermissionChanged(UserAccount account, Set<String> affectedRoles,
+            long oldVersion, long newVersion, String reason) {
+        String eventId = UUID.randomUUID().toString();
+        int aggregateVersion = newVersion > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) newVersion;
+        PermissionChangedEventPayload payload = new PermissionChangedEventPayload(
+                account.getAccountId(), new LinkedHashSet<>(affectedRoles),
+                oldVersion, newVersion, reason);
+        EventEnvelope<PermissionChangedEventPayload> envelope = new EventEnvelope<>(
+                eventId, PERMISSION_CHANGED_EVENT, 1, "auth-service", LocalDateTime.now(),
+                null, account.getTenant(), String.valueOf(account.getAccountId()), account.getDefaultRole(),
+                "AUTH_PERMISSION", String.valueOf(account.getAccountId()), aggregateVersion,
+                eventId, payload);
+
+        OutboxEvent event = new OutboxEvent();
+        event.setEventId(eventId);
+        event.setEventType(PERMISSION_CHANGED_EVENT);
+        event.setEventVersion(1);
+        event.setTopic("cloudclinic.auth");
+        event.setRoutingKey("auth.permission.changed");
+        event.setAggregateType("UserAccount");
+        event.setAggregateId(String.valueOf(account.getAccountId()));
+        event.setAggregateVersion(aggregateVersion);
+        event.setPayloadJson(writeEnvelope(envelope));
+        event.setStatus(OutboxStatus.NEW);
+        event.setRetryCount(0);
+        outboxEventRepository.save(event);
+    }
+
+    private String writeEnvelope(EventEnvelope<PermissionChangedEventPayload> envelope) {
+        try {
+            return objectMapper.writeValueAsString(envelope);
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "PermissionChangedEvent 序列化失败");
+        }
+    }
+
+    private void ensureActive(UserAccount account) {
+        if (account.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private String resolveDefaultRole(UserAccount account) {
+        if (account.getDefaultRole() != null && account.hasRole(account.getDefaultRole())) {
+            return account.getDefaultRole();
+        }
+        return account.getRoles().stream()
+                .sorted()
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.STATE_CONFLICT));
+    }
+
+    private void ensureRoleEnabled(String roleCode) {
+        RoleDefinition role = roleDefinitionRepository.findByRoleCode(roleCode)
+                .orElseThrow(() -> new BusinessException(ErrorCode.STATE_CONFLICT));
+        if (!role.isEnabled()) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private void validateEnabledRoles(Set<String> roleCodes) {
+        List<RoleDefinition> roles = roleDefinitionRepository.findByRoleCodeIn(roleCodes);
+        Set<String> enabledRoleCodes = roles.stream()
+                .filter(RoleDefinition::isEnabled)
+                .map(RoleDefinition::getRoleCode)
+                .collect(Collectors.toSet());
+        if (!enabledRoleCodes.containsAll(roleCodes)) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private void validateEnabledPermissions(Set<String> permissionCodes) {
+        List<PermissionDefinition> permissions =
+                permissionDefinitionRepository.findByPermissionCodeIn(permissionCodes);
+        Set<String> enabledPermissionCodes = permissions.stream()
+                .filter(PermissionDefinition::isEnabled)
+                .map(PermissionDefinition::getPermissionCode)
+                .collect(Collectors.toSet());
+        if (!enabledPermissionCodes.containsAll(permissionCodes)) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+    }
+
+    private void revokeActiveRefreshTokens(Long accountId) {
+        List<RefreshToken> tokens = refreshTokenRepository.findByAccountIdAndRevokedFalse(accountId);
+        for (RefreshToken token : tokens) {
+            token.revoke();
+        }
+    }
+
+    private PermissionMutationResponse mutationResponse(List<Long> affectedIds) {
+        List<Long> sortedIds = affectedIds.stream()
+                .filter(Objects::nonNull)
+                .sorted(Comparator.naturalOrder())
+                .toList();
+        PermissionMutationResponse response = new PermissionMutationResponse();
+        response.setAffectedAccountIds(sortedIds);
+        response.setAffectedAccountCount(sortedIds.size());
+        return response;
+    }
+
+    private long valueOrZero(Long value) {
+        return value == null ? 0L : value;
+    }
+}

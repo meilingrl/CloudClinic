@@ -1,0 +1,76 @@
+package com.neusoft.cloudclinic.auth.controller;
+
+import com.neusoft.cloudclinic.auth.application.AuthApplicationService;
+import com.neusoft.cloudclinic.auth.dto.CurrentUserResponse;
+import com.neusoft.cloudclinic.auth.dto.LoginRequest;
+import com.neusoft.cloudclinic.auth.dto.LoginResponse;
+import com.neusoft.cloudclinic.auth.dto.PermissionResponse;
+import com.neusoft.cloudclinic.auth.dto.RefreshRequest;
+import com.neusoft.cloudclinic.auth.dto.RefreshResponse;
+import com.neusoft.cloudclinic.auth.dto.SwitchRoleRequest;
+import com.neusoft.cloudclinic.auth.dto.SwitchRoleResponse;
+import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUser;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/auth")
+public class AuthController {
+
+    private final AuthApplicationService authApplicationService;
+
+    public AuthController(AuthApplicationService authApplicationService) {
+        this.authApplicationService = authApplicationService;
+    }
+
+    @PostMapping("/login")
+    public Result<LoginResponse> login(@RequestBody @Valid LoginRequest request) {
+        return Result.success(authApplicationService.login(request));
+    }
+
+    @PostMapping("/switch-role")
+    public Result<SwitchRoleResponse> switchRole(@CurrentUser CurrentUserInfo currentUser,
+            @RequestBody @Valid SwitchRoleRequest request) {
+        CurrentUserInfo user = requireCurrentUser(currentUser);
+        return Result.success(authApplicationService.switchRole(user.getAccountId(), request));
+    }
+
+    @PostMapping("/refresh")
+    public Result<RefreshResponse> refresh(@RequestBody @Valid RefreshRequest request) {
+        return Result.success(authApplicationService.refresh(request));
+    }
+
+    @PostMapping("/logout")
+    public Result<Void> logout(@CurrentUser CurrentUserInfo currentUser) {
+        CurrentUserInfo user = requireCurrentUser(currentUser);
+        authApplicationService.logout(user.getAccountId());
+        return Result.success(null);
+    }
+
+    @GetMapping("/me")
+    public Result<CurrentUserResponse> me(@CurrentUser CurrentUserInfo currentUser) {
+        CurrentUserInfo user = requireCurrentUser(currentUser);
+        return Result.success(authApplicationService.me(user.getAccountId(), user.getActiveRole()));
+    }
+
+    @GetMapping("/permissions")
+    public Result<PermissionResponse> permissions(@CurrentUser CurrentUserInfo currentUser) {
+        CurrentUserInfo user = requireCurrentUser(currentUser);
+        return Result.success(authApplicationService.permissions(user.getAccountId(), user.getActiveRole()));
+    }
+
+    private CurrentUserInfo requireCurrentUser(CurrentUserInfo currentUser) {
+        if (currentUser == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return currentUser;
+    }
+}

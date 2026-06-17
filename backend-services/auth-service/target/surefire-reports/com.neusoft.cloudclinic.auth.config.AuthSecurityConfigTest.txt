@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.neusoft.cloudclinic.auth.config.AuthSecurityConfigTest
+-------------------------------------------------------------------------------
+Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.744 s -- in com.neusoft.cloudclinic.auth.config.AuthSecurityConfigTest

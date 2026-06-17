@@ -1,5 +1,6 @@
 package com.neusoft.cloudclinic.common.security;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -12,10 +13,10 @@ import java.util.List;
 @EnableConfigurationProperties({JwtProperties.class, ServiceTokenProperties.class})
 public class SecurityAutoConfiguration implements WebMvcConfigurer {
 
-    private final JwtTokenProvider jwtTokenProvider;
+    private final ObjectProvider<CurrentUserArgumentResolver> currentUserArgumentResolver;
 
-    public SecurityAutoConfiguration(JwtTokenProvider jwtTokenProvider) {
-        this.jwtTokenProvider = jwtTokenProvider;
+    public SecurityAutoConfiguration(ObjectProvider<CurrentUserArgumentResolver> currentUserArgumentResolver) {
+        this.currentUserArgumentResolver = currentUserArgumentResolver;
     }
 
     @Bean
@@ -35,6 +36,9 @@ public class SecurityAutoConfiguration implements WebMvcConfigurer {
 
     @Override
     public void addArgumentResolvers(List<HandlerMethodArgumentResolver> resolvers) {
-        resolvers.add(currentUserArgumentResolver(jwtTokenProvider));
+        CurrentUserArgumentResolver resolver = currentUserArgumentResolver.getIfAvailable();
+        if (resolver != null) {
+            resolvers.add(resolver);
+        }
     }
 }

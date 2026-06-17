@@ -93,6 +93,23 @@ class CurrentUserArgumentResolverTest {
         }
 
         @Test
+        @DisplayName("边界条件：Bearer token 前后空格会被裁剪")
+        void trimsBearerTokenBeforeParsing() throws Exception {
+            String token = jwtTokenProvider.generateAccessToken(7L, "ADMIN", Set.of("ADMIN"),
+                    null, null, null, null, "tenant1", 1L, 0L);
+
+            NativeWebRequest webRequest = mock(NativeWebRequest.class);
+            HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
+            when(webRequest.getNativeRequest(HttpServletRequest.class)).thenReturn(httpServletRequest);
+            when(httpServletRequest.getHeader(SecurityConstants.AUTHORIZATION_HEADER))
+                    .thenReturn("Bearer   " + token + "  ");
+
+            Object result = resolver.resolveArgument(null, null, webRequest, null);
+            assertThat(result).isInstanceOf(CurrentUserInfo.class);
+            assertThat(((CurrentUserInfo) result).getAccountId()).isEqualTo(7L);
+        }
+
+        @Test
         @DisplayName("状态交互：resolveArgument 后 CurrentUserHolder.get() 返回同一用户信息")
         void setsCurrentUserHolder() throws Exception {
             String token = jwtTokenProvider.generateAccessToken(5L, "NURSE", Set.of("NURSE"),

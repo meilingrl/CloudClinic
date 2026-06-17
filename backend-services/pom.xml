@@ -21,6 +21,7 @@
     <modules>
         <module>common-lib-core</module>
         <module>common-lib</module>
+        <module>auth-service</module>
     </modules>
 
     <properties>

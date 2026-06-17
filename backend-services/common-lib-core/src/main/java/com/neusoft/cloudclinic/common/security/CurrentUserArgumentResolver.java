@@ -35,7 +35,10 @@ public class CurrentUserArgumentResolver implements HandlerMethodArgumentResolve
             return null;
         }
 
-        String token = authHeader.substring(SecurityConstants.BEARER_PREFIX_LENGTH);
+        String token = authHeader.substring(SecurityConstants.BEARER_PREFIX_LENGTH).trim();
+        if (token.isBlank()) {
+            return null;
+        }
         try {
             Claims claims = jwtTokenProvider.parseClaims(token);
             CurrentUserInfo userInfo = new CurrentUserInfo(

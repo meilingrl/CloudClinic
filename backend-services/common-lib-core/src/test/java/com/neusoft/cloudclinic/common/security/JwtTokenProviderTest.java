@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
+import java.time.Instant;
+import java.util.Date;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -64,6 +67,17 @@ class JwtTokenProviderTest {
             Claims claims = provider.parseClaims(token);
             long ttlSeconds = (claims.getExpiration().getTime() - claims.getIssuedAt().getTime()) / 1000;
             assertThat(ttlSeconds).isEqualTo(1800L);
+        }
+
+        @Test
+        @DisplayName("正常路径：claims 中包含 expiresAt 业务字段")
+        void includesExpiresAtClaim() {
+            String token = provider.generateAccessToken(1L, "DOCTOR", Set.of("DOCTOR"),
+                    null, null, null, null, "t1", 1L, 0L);
+            Claims claims = provider.parseClaims(token);
+            String expiresAt = claims.get("expiresAt", String.class);
+            assertThat(expiresAt).isNotBlank();
+            assertThat(provider.getExpiresAt(claims)).isEqualTo(Instant.parse(expiresAt));
         }
 
         @Test
@@ -311,6 +325,14 @@ class JwtTokenProviderTest {
         @DisplayName("getTokenVersion 从 claims 取 tokenVersion")
         void getTokenVersion() {
             assertThat(provider.getTokenVersion(claims)).isEqualTo(3L);
+        }
+
+        @Test
+        @DisplayName("getExpiresAt 缺少 expiresAt claim 时回退到标准 exp")
+        void getExpiresAtFallbackToExpiration() {
+            Date expiration = Date.from(Instant.parse("2026-06-17T03:00:00Z"));
+            Claims legacyClaims = Jwts.claims().expiration(expiration).build();
+            assertThat(provider.getExpiresAt(legacyClaims)).isEqualTo(expiration.toInstant());
         }
     }
 

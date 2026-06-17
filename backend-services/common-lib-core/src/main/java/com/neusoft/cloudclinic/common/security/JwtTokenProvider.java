@@ -7,6 +7,7 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
@@ -43,7 +44,8 @@ public class JwtTokenProvider {
                 .claim("roles", roles)
                 .claim("tenant", tenant)
                 .claim("permissionsVersion", permissionsVersion)
-                .claim("tokenVersion", tokenVersion);
+                .claim("tokenVersion", tokenVersion)
+                .claim("expiresAt", expiration.toInstant().toString());
 
         if (patientId != null) {
             builder.claim("patientId", patientId);
@@ -152,6 +154,15 @@ public class JwtTokenProvider {
             return ((Number) val).longValue();
         }
         return 0L;
+    }
+
+    public Instant getExpiresAt(Claims claims) {
+        String expiresAt = claims.get("expiresAt", String.class);
+        if (expiresAt != null && !expiresAt.isBlank()) {
+            return Instant.parse(expiresAt);
+        }
+        Date expiration = claims.getExpiration();
+        return expiration == null ? null : expiration.toInstant();
     }
 
     private SecretKey getSigningKey() {

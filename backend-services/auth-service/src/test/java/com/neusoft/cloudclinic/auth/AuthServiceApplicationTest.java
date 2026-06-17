@@ -1,0 +1,89 @@
+package com.neusoft.cloudclinic.auth;
+
+import com.neusoft.cloudclinic.common.security.JwtProperties;
+import com.neusoft.cloudclinic.common.security.JwtTokenProvider;
+import com.neusoft.cloudclinic.common.security.ServiceTokenProperties;
+import com.neusoft.cloudclinic.common.security.ServiceTokenProvider;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.util.FileCopyUtils;
+
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+
+class AuthServiceApplicationTest {
+
+    @Test
+    void applicationScansAuthAndCommonJpaPackages() {
+        EntityScan entityScan = AuthServiceApplication.class.getAnnotation(EntityScan.class);
+        EnableJpaRepositories repositories = AuthServiceApplication.class.getAnnotation(EnableJpaRepositories.class);
+
+        assertThat(entityScan).isNotNull();
+        assertThat(entityScan.value())
+                .contains("com.neusoft.cloudclinic.auth.domain", "com.neusoft.cloudclinic.common.domain");
+        assertThat(repositories).isNotNull();
+        assertThat(repositories.value())
+                .contains("com.neusoft.cloudclinic.auth.repository", "com.neusoft.cloudclinic.common.repository");
+    }
+
+    @Test
+    void applicationYamlBindsSecurityProvidersFromCloudclinicPrefixes() throws IOException {
+        StandardEnvironment environment = loadApplicationYaml();
+        JwtProperties jwtProperties = Binder.get(environment)
+                .bind("cloudclinic.jwt", JwtProperties.class)
+                .orElseThrow(() -> new AssertionError("cloudclinic.jwt should bind"));
+        ServiceTokenProperties serviceTokenProperties = Binder.get(environment)
+                .bind("cloudclinic.service-token", ServiceTokenProperties.class)
+                .orElseThrow(() -> new AssertionError("cloudclinic.service-token should bind"));
+
+        assertThat(jwtProperties.getIssuer()).isEqualTo("cloudclinic");
+        assertThat(jwtProperties.getAccessTokenTtlSeconds()).isEqualTo(1800L);
+        assertThat(jwtProperties.getRefreshTokenTtlSeconds()).isEqualTo(604800L);
+        assertThat(serviceTokenProperties.getIssuer()).isEqualTo("cloudclinic-service");
+        assertThat(serviceTokenProperties.getTtlSeconds()).isEqualTo(300L);
+        assertThat(serviceTokenProperties.getAllowedClockSkewSeconds()).isEqualTo(30L);
+        assertThatCode(() -> new JwtTokenProvider(jwtProperties)).doesNotThrowAnyException();
+        assertThatCode(() -> new ServiceTokenProvider(serviceTokenProperties)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void applicationYamlAndFlywaySqlKeepFirstDatabaseInitializationContract() throws IOException {
+        String applicationYaml = resourceText("application.yml");
+        String schemaSql = resourceText("db/migration/V1_0_0__auth_schema.sql");
+
+        assertThat(applicationYaml).contains("createDatabaseIfNotExist=true");
+        assertThat(applicationYaml).contains("create-schemas: true");
+        assertThat(applicationYaml).contains("schemas: his_auth");
+        assertThat(applicationYaml).contains("default-schema: his_auth");
+        assertThat(schemaSql).contains("CREATE SCHEMA IF NOT EXISTS his_auth");
+        assertThat(schemaSql).contains("USE his_auth");
+    }
+
+    private StandardEnvironment loadApplicationYaml() throws IOException {
+        StandardEnvironment environment = new StandardEnvironment();
+        List<PropertySource<?>> propertySources = new YamlPropertySourceLoader()
+                .load("auth-service", new ClassPathResource("application.yml"));
+        for (PropertySource<?> propertySource : propertySources) {
+            environment.getPropertySources().addFirst(propertySource);
+        }
+        return environment;
+    }
+
+    private String resourceText(String path) throws IOException {
+        try (InputStreamReader reader = new InputStreamReader(
+                new ClassPathResource(path).getInputStream(), StandardCharsets.UTF_8)) {
+            return FileCopyUtils.copyToString(reader);
+        }
+    }
+}

@@ -26,14 +26,10 @@
 
 ---
 
-## R3 TASK common-lib domain/event/repository包（BaseEntity + Outbox/Inbox/OutboxDelivery + IdempotencyRecord + OperationAudit + EventEnvelope + JpaAutoConfiguration + Repositories）
+## R3 PASSED common-lib domain/event/repository包（BaseEntity + Outbox/Inbox/OutboxDelivery + IdempotencyRecord + OperationAudit + EventEnvelope + JpaAutoConfiguration + Repositories）
 
-任务：在common-lib中创建domain包和event包。domain包：BaseEntity（id/createdAt/updatedAt/createdBy/updatedBy/version，@MappedSuperclass + @Version）、OutboxEvent、InboxEvent、IdempotencyRecord、OperationAudit。event包：EventEnvelope（eventId/eventType/eventVersion/producer/occurredAt/traceId/tenant/operatorId/operatorRole/businessType/businessId/aggregateVersion/idempotencyKey/payload）。注意：JPA相关类放入common-lib-jpa可选子模块，api-gateway依赖common-lib-core（不含JPA），业务服务依赖common-lib（含JPA）。
-预期文件路径：`backend-services/common-lib/src/main/java/com/neusoft/cloudclinic/common/domain/**`、`event/**`；拆分common-lib为common-lib-core（无JPA）和common-lib（含JPA）两个模块
-
-选择理由：domain/event包依赖R1的基础类型，且后续所有服务的数据库schema和事件机制都依赖它。JPA依赖隔离方案：api-gateway依赖common-lib-core，业务服务依赖common-lib（含JPA）。
-
-上下文：公共表outbox_event/outbox_delivery/inbox_event/idempotency_record/operation_audit；所有业务表统一含id/created_at/updated_at/created_by/updated_by/version；事件信封含完整字段；api-gateway使用WebFlux不依赖JPA。
+结果：实现了BaseEntity、OutboxEvent、OutboxStatus、OutboxDelivery、DeliveryStatus、ArchiveImpact、InboxEvent、InboxStatus、IdempotencyRecord、IdempotencyStatus、OperationAudit、EventEnvelope<T>、5个Repository、JpaAutoConfiguration及自动配置注册。共18个Java源文件+8个测试类。
+测试：366/366通过，0失败
 
 ---
 
