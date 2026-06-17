@@ -12,6 +12,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicaltech.domain.AiPreliminaryReport;
@@ -24,7 +25,10 @@ import com.neusoft.cloudclinic.medicaltech.dto.ApplyPaymentSucceededEventRequest
 import com.neusoft.cloudclinic.medicaltech.dto.CompleteTaskRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.CreateAiPreliminaryReportRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.CreateFinalResultRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.RequestAiReportRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.ReviewAiReportRequest;
+import com.neusoft.cloudclinic.medicaltech.infrastructure.ai.AiSceneClient;
+import com.neusoft.cloudclinic.medicaltech.infrastructure.ai.AiSceneInvokeResponse;
 import com.neusoft.cloudclinic.medicaltech.repository.AiPreliminaryReportRepository;
 import com.neusoft.cloudclinic.medicaltech.repository.FinalResultRepository;
 import com.neusoft.cloudclinic.medicaltech.repository.MedicalTechTaskRepository;
@@ -39,8 +43,10 @@ class MedicalTechApplicationServiceTest {
     private final AiPreliminaryReportRepository aiReportRepository = mock(AiPreliminaryReportRepository.class);
     private final FinalResultRepository finalResultRepository = mock(FinalResultRepository.class);
     private final MedicalTechOutboxEventPublisher outboxEventPublisher = mock(MedicalTechOutboxEventPublisher.class);
+    private final AiSceneClient aiSceneClient = mock(AiSceneClient.class);
     private final MedicalTechApplicationService service = new MedicalTechApplicationService(
-            taskRepository, aiReportRepository, finalResultRepository, outboxEventPublisher);
+            taskRepository, aiReportRepository, finalResultRepository, outboxEventPublisher, aiSceneClient,
+            new ObjectMapper());
 
     @Test
     void paymentSucceededCreatesExaminationTaskIdempotently() {
@@ -157,6 +163,31 @@ class MedicalTechApplicationServiceTest {
         assertThat(reviewed.status()).isEqualTo(AiReportStatus.APPROVED);
         assertThat(task.getStatus()).isEqualTo(MedicalTechTaskStatus.IN_PROGRESS);
         verify(outboxEventPublisher, never()).publish(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void generatedAiReportStoresAiSnapshotAndDoesNotCompleteTask() {
+        MedicalTechTask task = task(101L, MedicalTechTaskType.EXAMINATION, MedicalTechTaskStatus.COMPLETED);
+        when(taskRepository.findById(101L)).thenReturn(Optional.of(task));
+        when(aiSceneClient.invoke(eq("EXAMINATION_REPORT_ASSIST"), eq("MEDICAL_TECH_TASK"), eq("101"),
+                eq(1001L), eq(301L), anyMap(), eq(false)))
+                .thenReturn(new AiSceneInvokeResponse(501L, "AIR501", "EXAMINATION_REPORT_ASSIST",
+                        "SUCCEEDED", "MOCK", "examination-report-assist-v1", false,
+                        java.util.Map.of("impression", "AI 初步检查报告仅供复核"),
+                        java.util.List.of("RAG_MISSED"), java.util.Map.of("provider", "stable-mock")));
+        when(aiReportRepository.save(any(AiPreliminaryReport.class))).thenAnswer(invocation -> {
+            AiPreliminaryReport saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 202L);
+            return saved;
+        });
+
+        var report = service.requestAiReport(staffUser(), 101L, new RequestAiReportRequest(false, java.util.Map.of()));
+
+        assertThat(report.aiRecordId()).isEqualTo(501L);
+        assertThat(report.aiScenario()).isEqualTo("EXAMINATION_REPORT_ASSIST");
+        assertThat(report.structuredResultJson()).contains("impression");
+        assertThat(report.status()).isEqualTo(AiReportStatus.PENDING_REVIEW);
+        assertThat(task.getStatus()).isEqualTo(MedicalTechTaskStatus.COMPLETED);
     }
 
     private ApplyPaymentSucceededEventRequest payment(String businessType, Long chargeBillId,

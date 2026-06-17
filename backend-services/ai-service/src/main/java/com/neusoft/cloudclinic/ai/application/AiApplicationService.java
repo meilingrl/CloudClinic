@@ -180,6 +180,26 @@ public class AiApplicationService {
                 result.put("presentIllness", "咳嗽伴低热，需医生确认细节。");
                 result.put("diagnosis", "上呼吸道感染待确认");
             }
+            case EXAMINATION_REPORT_ASSIST -> {
+                result.put("reportType", "EXAMINATION");
+                result.put("preliminaryFindings", List.of("胸部影像未见明确急性异常征象", "建议结合临床症状复核"));
+                result.put("impression", "AI 初步检查报告仅供检查医生复核");
+                result.put("doctorReviewRequired", true);
+            }
+            case LAB_REPORT_ASSIST -> {
+                result.put("reportType", "LAB_TEST");
+                result.put("abnormalIndicators", List.of("白细胞计数接近参考范围上限"));
+                result.put("interpretation", "AI 初步检验报告提示轻度炎症可能，需检验医生结合样本质量复核");
+                result.put("doctorReviewRequired", true);
+            }
+            case IMAGE_ANALYSIS -> {
+                result.put("analysisType", "IMAGE");
+                result.put("bodyPart", "胸部");
+                result.put("findings", List.of("未识别明显占位性病变", "图像质量满足教学演示分析"));
+                result.put("overlayHints", List.of("肺野区域", "纵隔区域"));
+                result.put("confidence", "MOCK_STABLE");
+                result.put("doctorReviewRequired", true);
+            }
             default -> throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported ai scenario");
         }
 

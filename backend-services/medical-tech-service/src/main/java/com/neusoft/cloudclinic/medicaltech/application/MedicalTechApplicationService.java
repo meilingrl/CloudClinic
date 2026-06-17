@@ -16,10 +16,15 @@ import com.neusoft.cloudclinic.medicaltech.dto.CreateAiPreliminaryReportRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.CreateFinalResultRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.FinalResultResponse;
 import com.neusoft.cloudclinic.medicaltech.dto.MedicalTechTaskResponse;
+import com.neusoft.cloudclinic.medicaltech.dto.RequestAiReportRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.ReviewAiReportRequest;
+import com.neusoft.cloudclinic.medicaltech.infrastructure.ai.AiSceneClient;
+import com.neusoft.cloudclinic.medicaltech.infrastructure.ai.AiSceneInvokeResponse;
 import com.neusoft.cloudclinic.medicaltech.repository.AiPreliminaryReportRepository;
 import com.neusoft.cloudclinic.medicaltech.repository.FinalResultRepository;
 import com.neusoft.cloudclinic.medicaltech.repository.MedicalTechTaskRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,14 +40,18 @@ public class MedicalTechApplicationService {
     private final AiPreliminaryReportRepository aiReportRepository;
     private final FinalResultRepository finalResultRepository;
     private final MedicalTechOutboxEventPublisher outboxEventPublisher;
+    private final AiSceneClient aiSceneClient;
+    private final ObjectMapper objectMapper;
 
     public MedicalTechApplicationService(MedicalTechTaskRepository taskRepository,
             AiPreliminaryReportRepository aiReportRepository, FinalResultRepository finalResultRepository,
-            MedicalTechOutboxEventPublisher outboxEventPublisher) {
+            MedicalTechOutboxEventPublisher outboxEventPublisher, AiSceneClient aiSceneClient, ObjectMapper objectMapper) {
         this.taskRepository = taskRepository;
         this.aiReportRepository = aiReportRepository;
         this.finalResultRepository = finalResultRepository;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.aiSceneClient = aiSceneClient;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional
@@ -135,6 +144,25 @@ public class MedicalTechApplicationService {
     }
 
     @Transactional
+    public AiPreliminaryReportResponse requestAiReport(CurrentUserInfo currentUser, Long taskId,
+            RequestAiReportRequest request) {
+        MedicalTechTask task = requireTask(taskId);
+        String scenario = task.getTaskType() == MedicalTechTaskType.EXAMINATION
+                ? "EXAMINATION_REPORT_ASSIST" : "LAB_REPORT_ASSIST";
+        return saveAiGeneratedReport(task, scenario, currentUser, request);
+    }
+
+    @Transactional
+    public AiPreliminaryReportResponse requestImageAnalysis(CurrentUserInfo currentUser, Long taskId,
+            RequestAiReportRequest request) {
+        MedicalTechTask task = requireTask(taskId);
+        if (task.getTaskType() != MedicalTechTaskType.EXAMINATION) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "image analysis is only available for examination tasks");
+        }
+        return saveAiGeneratedReport(task, "IMAGE_ANALYSIS", currentUser, request);
+    }
+
+    @Transactional
     public AiPreliminaryReportResponse reviewAiReport(CurrentUserInfo currentUser, Long reportId,
             ReviewAiReportRequest request) {
         AiPreliminaryReport report = aiReportRepository.findById(reportId)
@@ -218,6 +246,56 @@ public class MedicalTechApplicationService {
         return currentUser == null ? null : currentUser.getStaffId();
     }
 
+    private AiPreliminaryReportResponse saveAiGeneratedReport(MedicalTechTask task, String scenario,
+            CurrentUserInfo currentUser, RequestAiReportRequest request) {
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("taskId", task.getId());
+        input.put("taskType", task.getTaskType().name());
+        input.put("medicalOrderId", task.getMedicalOrderId());
+        input.put("visitCaseId", task.getVisitCaseId());
+        input.put("patientId", task.getPatientId());
+        input.put("itemId", task.getItemId());
+        input.put("itemName", task.getItemName());
+        input.put("executionSummary", task.getExecutionSummary());
+        if (request != null && request.extraInput() != null) {
+            input.putAll(request.extraInput());
+        }
+        AiSceneInvokeResponse ai = aiSceneClient.invoke(scenario, "MEDICAL_TECH_TASK",
+                String.valueOf(task.getId()), task.getPatientId(), staffId(currentUser), input,
+                request != null && Boolean.TRUE.equals(request.forceDegraded()));
+
+        AiPreliminaryReport report = new AiPreliminaryReport();
+        report.setTaskId(task.getId());
+        report.setReportContent(reportContent(ai));
+        report.setSource("ai-service");
+        report.setAiRecordId(ai.aiRecordId());
+        report.setAiRecordNo(ai.aiRecordNo());
+        report.setAiScenario(ai.scenario());
+        report.setStructuredResultJson(write(ai.result()));
+        report.setStatus(AiReportStatus.PENDING_REVIEW);
+        aiReportRepository.save(report);
+        return toAiReportResponse(report);
+    }
+
+    private String reportContent(AiSceneInvokeResponse ai) {
+        Object impression = ai.result().get("impression");
+        if (impression == null) {
+            impression = ai.result().get("interpretation");
+        }
+        if (impression == null) {
+            impression = ai.result().get("findings");
+        }
+        return impression == null ? "AI 已生成结构化初步报告，请医技人员复核。" : String.valueOf(impression);
+    }
+
+    private String write(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException ex) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "medical tech ai report serialize failed");
+        }
+    }
+
     private void publishTaskCompleted(MedicalTechTask task, FinalResult result) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("medicalTechTaskId", task.getId());
@@ -243,8 +321,9 @@ public class MedicalTechApplicationService {
 
     private AiPreliminaryReportResponse toAiReportResponse(AiPreliminaryReport report) {
         return new AiPreliminaryReportResponse(report.getId(), report.getTaskId(), report.getReportContent(),
-                report.getSource(), report.getStatus(), report.getReviewComment(), report.getReviewedByStaffId(),
-                report.getReviewedAt(), report.getVersion());
+                report.getSource(), report.getAiRecordId(), report.getAiRecordNo(), report.getAiScenario(),
+                report.getStructuredResultJson(), report.getStatus(), report.getReviewComment(),
+                report.getReviewedByStaffId(), report.getReviewedAt(), report.getVersion());
     }
 
     private FinalResultResponse toFinalResultResponse(FinalResult result) {

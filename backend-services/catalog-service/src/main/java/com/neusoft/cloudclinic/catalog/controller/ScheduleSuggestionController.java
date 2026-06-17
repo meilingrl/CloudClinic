@@ -1,14 +1,20 @@
 package com.neusoft.cloudclinic.catalog.controller;
 
 import com.neusoft.cloudclinic.catalog.application.ScheduleSuggestionApplicationService;
+import com.neusoft.cloudclinic.catalog.dto.ScheduleSuggestionApplyRequest;
 import com.neusoft.cloudclinic.catalog.dto.ScheduleSuggestionCreateRequest;
+import com.neusoft.cloudclinic.catalog.dto.ScheduleSuggestionResponse;
 import com.neusoft.cloudclinic.common.api.Result;
 import com.neusoft.cloudclinic.common.security.CurrentUser;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import jakarta.validation.Valid;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -22,8 +28,25 @@ public class ScheduleSuggestionController {
     }
 
     @PostMapping
-    public Result<Object> create(@RequestBody @Valid ScheduleSuggestionCreateRequest request,
+    public Result<ScheduleSuggestionResponse> create(@RequestBody @Valid ScheduleSuggestionCreateRequest request,
             @CurrentUser CurrentUserInfo currentUser) {
         return Result.success(applicationService.createScheduleSuggestion(request, currentUser));
+    }
+
+    @GetMapping
+    public Result<List<ScheduleSuggestionResponse>> list(@RequestParam(required = false) Long departmentId) {
+        return Result.success(applicationService.list(departmentId));
+    }
+
+    @GetMapping("/{draftId}")
+    public Result<ScheduleSuggestionResponse> get(@PathVariable Long draftId) {
+        return Result.success(applicationService.get(draftId));
+    }
+
+    @PostMapping("/{draftId}/apply")
+    public Result<ScheduleSuggestionResponse> apply(@PathVariable Long draftId,
+            @RequestBody(required = false) ScheduleSuggestionApplyRequest request,
+            @CurrentUser CurrentUserInfo currentUser) {
+        return Result.success(applicationService.apply(draftId, currentUser));
     }
 }

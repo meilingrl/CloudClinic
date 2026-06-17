@@ -17,6 +17,14 @@ public class AiPreliminaryReport extends BaseEntity {
     private String reportContent;
     @Column(name = "source", length = 64)
     private String source;
+    @Column(name = "ai_record_id")
+    private Long aiRecordId;
+    @Column(name = "ai_record_no", length = 64)
+    private String aiRecordNo;
+    @Column(name = "ai_scenario", length = 64)
+    private String aiScenario;
+    @Column(name = "structured_result_json", length = 4000)
+    private String structuredResultJson;
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private AiReportStatus status;
@@ -33,6 +41,14 @@ public class AiPreliminaryReport extends BaseEntity {
     public void setReportContent(String reportContent) { this.reportContent = reportContent; }
     public String getSource() { return source; }
     public void setSource(String source) { this.source = source; }
+    public Long getAiRecordId() { return aiRecordId; }
+    public void setAiRecordId(Long aiRecordId) { this.aiRecordId = aiRecordId; }
+    public String getAiRecordNo() { return aiRecordNo; }
+    public void setAiRecordNo(String aiRecordNo) { this.aiRecordNo = aiRecordNo; }
+    public String getAiScenario() { return aiScenario; }
+    public void setAiScenario(String aiScenario) { this.aiScenario = aiScenario; }
+    public String getStructuredResultJson() { return structuredResultJson; }
+    public void setStructuredResultJson(String structuredResultJson) { this.structuredResultJson = structuredResultJson; }
     public AiReportStatus getStatus() { return status; }
     public void setStatus(AiReportStatus status) { this.status = status; }
     public String getReviewComment() { return reviewComment; }

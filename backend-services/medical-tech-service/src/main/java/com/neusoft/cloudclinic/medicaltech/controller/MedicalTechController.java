@@ -11,6 +11,7 @@ import com.neusoft.cloudclinic.medicaltech.dto.CreateAiPreliminaryReportRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.CreateFinalResultRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.FinalResultResponse;
 import com.neusoft.cloudclinic.medicaltech.dto.MedicalTechTaskResponse;
+import com.neusoft.cloudclinic.medicaltech.dto.RequestAiReportRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.ReviewAiReportRequest;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -75,6 +76,18 @@ public class MedicalTechController {
     public Result<AiPreliminaryReportResponse> createAiReport(@PathVariable Long taskId,
             @Valid @RequestBody CreateAiPreliminaryReportRequest request) {
         return Result.success(medicalTechApplicationService.createAiReport(taskId, request));
+    }
+
+    @PostMapping("/tasks/{taskId}/ai-preliminary-reports/generate")
+    public Result<AiPreliminaryReportResponse> requestAiReport(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long taskId, @RequestBody(required = false) RequestAiReportRequest request) {
+        return Result.success(medicalTechApplicationService.requestAiReport(currentUser, taskId, request));
+    }
+
+    @PostMapping("/tasks/{taskId}/image-analysis")
+    public Result<AiPreliminaryReportResponse> requestImageAnalysis(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long taskId, @RequestBody(required = false) RequestAiReportRequest request) {
+        return Result.success(medicalTechApplicationService.requestImageAnalysis(currentUser, taskId, request));
     }
 
     @PostMapping("/ai-preliminary-reports/{reportId}/review")

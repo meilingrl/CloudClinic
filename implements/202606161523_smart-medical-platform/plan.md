@@ -218,12 +218,16 @@
 
 ---
 
-## R20 NEW 影像AI、医技AI报告、AI排班补齐
+## R20 PASSED 影像AI、医技AI报告、AI排班补齐
 
 任务：在ai-service和medical-tech-service补齐EXAMINATION_REPORT_ASSIST/LAB_REPORT_ASSIST/IMAGE_ANALYSIS场景；在catalog-service补齐AI排班草案生成和应用。
 预期文件路径：`backend-services/ai-service/`、`medical-tech-service/`、`catalog-service/`补齐
 
 选择理由：第三阶段能力。影像AI分析和AI排班是完整交付必做。
+
+结果：`ai-service` 已补齐 `EXAMINATION_REPORT_ASSIST`、`LAB_REPORT_ASSIST`、`IMAGE_ANALYSIS` 三类场景、Prompt seed、稳定 mock/degraded 结构化结果和调用记录；`medical-tech-service` 已支持通过 service token 请求 AI 初步检查/检验报告和影像分析，保存 AI 初步报告快照并保持人工复核流程，AI 初步报告不改变任务最终完成状态；`catalog-service` 已支持 AI 排班草案生成、查询、应用为正式排班，应用前校验医生+科室+日期+时段唯一约束，应用成功写操作审计和 `ScheduleSuggestionAppliedEvent` Outbox。
+测试：`mvn -pl ai-service,medical-tech-service,catalog-service -am test -DskipITs` 通过；catalog-service 41 通过，medical-tech-service 10 通过，ai-service 9 通过。
+上下文：本轮未提前混入 R21 完整知识库管理，新增 AI 场景继续使用 RAG mock metadata 边界。R20 已完成后，下一轮从 `R21 NEW Prompt/RAG知识库完整交付` 继续。
 
 ---
 

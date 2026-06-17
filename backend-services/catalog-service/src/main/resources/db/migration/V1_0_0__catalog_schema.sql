@@ -183,6 +183,52 @@ CREATE TABLE prescription_template_item (
     KEY idx_template_item_medicine (medicine_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE schedule_suggestion_draft (
+    id bigint NOT NULL AUTO_INCREMENT,
+    draft_no varchar(40) NOT NULL,
+    department_id bigint NOT NULL,
+    department_name varchar(128) NOT NULL,
+    start_date date NOT NULL,
+    end_date date NOT NULL,
+    status varchar(32) NOT NULL,
+    ai_record_id bigint,
+    constraints_json text,
+    created_by_staff_id bigint,
+    applied_by_staff_id bigint,
+    applied_at datetime(6),
+    created_at datetime(6),
+    updated_at datetime(6),
+    created_by varchar(64),
+    updated_by varchar(64),
+    version bigint,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_schedule_suggestion_draft_no (draft_no),
+    KEY idx_schedule_suggestion_department (department_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE schedule_suggestion_item (
+    id bigint NOT NULL AUTO_INCREMENT,
+    draft_id bigint NOT NULL,
+    doctor_profile_id bigint NOT NULL,
+    staff_id bigint NOT NULL,
+    doctor_name varchar(128) NOT NULL,
+    department_id bigint NOT NULL,
+    department_name varchar(128) NOT NULL,
+    schedule_date date NOT NULL,
+    time_slot varchar(32) NOT NULL,
+    total_quota int NOT NULL,
+    registration_fee decimal(10,2),
+    applied_schedule_id bigint,
+    created_at datetime(6),
+    updated_at datetime(6),
+    created_by varchar(64),
+    updated_by varchar(64),
+    version bigint,
+    PRIMARY KEY (id),
+    KEY idx_schedule_suggestion_item_draft (draft_id),
+    KEY idx_schedule_suggestion_item_unique_probe (doctor_profile_id, department_id, schedule_date, time_slot)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE outbox_event (
     id bigint NOT NULL AUTO_INCREMENT,
     event_id varchar(64) NOT NULL,
