@@ -25,8 +25,8 @@ R22 已完成。
 
 ## 提交与推送
 
-- 提交哈希：待提交。
-- 推送状态：待推送。
+- 实现提交哈希：`b5e2fbc feat: complete frontend workspaces`。
+- 推送状态：已推送到 `origin/202606161523_smart-medical-platform`。
 
 ## 下一轮入口
 
