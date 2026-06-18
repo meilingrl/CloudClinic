@@ -13,6 +13,7 @@ import com.neusoft.cloudclinic.billing.dto.RefundResponse;
 import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
 import com.neusoft.cloudclinic.billing.security.ServiceTokenGuard;
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import io.jsonwebtoken.Claims;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
@@ -39,17 +40,19 @@ public class InternalBillingController {
     @PostMapping("/charge-bills")
     public Result<CreateChargeBillResult> createChargeBill(
             @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody CreateChargeBillRequest request) {
-        Claims claims = serviceTokenGuard.requireScope(authorization, "billing.charge.create");
+        Claims claims = serviceTokenGuard.requireScope(authorization, "billing.charge.create", traceId);
         return Result.success(billingApplicationService.createChargeBill(request, claims.getSubject()));
     }
 
     @PostMapping("/charge-bills/{chargeBillId}/pay")
     public Result<PaymentResponse> pay(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
             @PathVariable Long chargeBillId,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody PayChargeBillRequest request) {
-        serviceTokenGuard.requireScope(authorization, "billing.payment.create");
+        serviceTokenGuard.requireScope(authorization, "billing.payment.create", traceId);
         return Result.success(billingApplicationService.pay(chargeBillId, request, idempotencyKey));
     }
 
@@ -57,36 +60,45 @@ public class InternalBillingController {
     public Result<CancelChargeBillResult> cancelUnpaidChargeBill(
             @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
             @PathVariable Long chargeBillId,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @RequestBody(required = false) String reason) {
-        serviceTokenGuard.requireScope(authorization, "billing.charge.cancel");
+        serviceTokenGuard.requireScope(authorization, "billing.charge.cancel", traceId);
         return Result.success(billingApplicationService.cancelUnpaidChargeBill(chargeBillId, reason));
     }
 
     @PostMapping("/charge-bills/{chargeBillId}/refunds")
     public Result<RefundResponse> applyRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathVariable Long chargeBillId, @Valid @RequestBody ApplyRefundRequest request) {
-        serviceTokenGuard.requireScope(authorization, "billing.refund.apply");
+            @PathVariable Long chargeBillId,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @Valid @RequestBody ApplyRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.apply", traceId);
         return Result.success(billingApplicationService.applyRefund(chargeBillId, request));
     }
 
     @PostMapping("/refunds/{refundId}/approve")
     public Result<RefundResponse> approveRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathVariable Long refundId, @Valid @RequestBody(required = false) ApproveRefundRequest request) {
-        serviceTokenGuard.requireScope(authorization, "billing.refund.approve");
+            @PathVariable Long refundId,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @Valid @RequestBody(required = false) ApproveRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.approve", traceId);
         return Result.success(billingApplicationService.approveRefund(refundId, request));
     }
 
     @PostMapping("/refunds/{refundId}/reject")
     public Result<RefundResponse> rejectRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathVariable Long refundId, @Valid @RequestBody RejectRefundRequest request) {
-        serviceTokenGuard.requireScope(authorization, "billing.refund.reject");
+            @PathVariable Long refundId,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @Valid @RequestBody RejectRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.reject", traceId);
         return Result.success(billingApplicationService.rejectRefund(refundId, request));
     }
 
     @PostMapping("/refunds/{refundId}/manual-close")
     public Result<RefundResponse> closeRefund(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathVariable Long refundId, @Valid @RequestBody CloseRefundRequest request) {
-        serviceTokenGuard.requireScope(authorization, "billing.refund.manual-close");
+            @PathVariable Long refundId,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @Valid @RequestBody CloseRefundRequest request) {
+        serviceTokenGuard.requireScope(authorization, "billing.refund.manual-close", traceId);
         return Result.success(billingApplicationService.closeFailedRefund(refundId, request));
     }
 }

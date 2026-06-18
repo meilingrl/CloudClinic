@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.treatment.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.treatment.application.TreatmentApplicationService;
 import com.neusoft.cloudclinic.treatment.dto.ApplyPaymentSucceededEventRequest;
 import com.neusoft.cloudclinic.treatment.dto.ApplyRefundTerminalEventRequest;
@@ -28,15 +29,17 @@ public class InternalTreatmentController {
 
     @PostMapping("/payment-succeeded-events")
     public Result<TreatmentTaskResponse> applyPaymentSucceeded(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody ApplyPaymentSucceededEventRequest request) {
-        serviceTokenGuard.requireScope(authorization, "treatment.task.apply-payment-succeeded");
+        serviceTokenGuard.requireScope(authorization, "treatment.task.apply-payment-succeeded", traceId);
         return Result.success(treatmentApplicationService.applyPaymentSucceeded(request));
     }
 
     @PostMapping("/refund-terminal-events")
     public Result<TreatmentTaskResponse> applyRefundTerminal(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody ApplyRefundTerminalEventRequest request) {
-        serviceTokenGuard.requireScope(authorization, "treatment.refund.apply-terminal");
+        serviceTokenGuard.requireScope(authorization, "treatment.refund.apply-terminal", traceId);
         return Result.success(treatmentApplicationService.applyRefundTerminal(request));
     }
 }

@@ -22,22 +22,22 @@ class ServiceTokenGuardTest {
 
     @Test
     void missingAuthorizationThrowsServiceAuthRequired() {
-        assertBusinessError(() -> guard.requireScope(null, "patient.preconsultation.bind"), ErrorCode.SERVICE_AUTH_REQUIRED);
+        assertBusinessError(() -> guard.requireScope(null, "patient.preconsultation.bind", "trace-1"), ErrorCode.SERVICE_AUTH_REQUIRED);
     }
 
     @Test
     void blankAuthorizationThrowsServiceAuthRequired() {
-        assertBusinessError(() -> guard.requireScope("  ", "patient.preconsultation.bind"), ErrorCode.SERVICE_AUTH_REQUIRED);
+        assertBusinessError(() -> guard.requireScope("  ", "patient.preconsultation.bind", "trace-1"), ErrorCode.SERVICE_AUTH_REQUIRED);
     }
 
     @Test
     void nonBearerAuthorizationThrowsServiceAuthRequired() {
-        assertBusinessError(() -> guard.requireScope("Basic abc", "patient.preconsultation.bind"), ErrorCode.SERVICE_AUTH_REQUIRED);
+        assertBusinessError(() -> guard.requireScope("Basic abc", "patient.preconsultation.bind", "trace-1"), ErrorCode.SERVICE_AUTH_REQUIRED);
     }
 
     @Test
     void blankTokenThrowsServiceAuthRequired() {
-        assertBusinessError(() -> guard.requireScope("Bearer  ", "patient.preconsultation.bind"), ErrorCode.SERVICE_AUTH_REQUIRED);
+        assertBusinessError(() -> guard.requireScope("Bearer  ", "patient.preconsultation.bind", "trace-1"), ErrorCode.SERVICE_AUTH_REQUIRED);
     }
 
     @Test
@@ -48,7 +48,7 @@ class ServiceTokenGuardTest {
         when(jws.getPayload()).thenReturn(claims);
         when(serviceTokenProvider.parseAndValidate("token", "patient-service")).thenReturn(jws);
 
-        Claims result = guard.requireScope("Bearer token", "patient.preconsultation.bind");
+        Claims result = guard.requireScope("Bearer token", "patient.preconsultation.bind", "trace-1");
 
         assertThat(result).isSameAs(claims);
         verify(serviceTokenProvider).validateScope(claims, "patient.preconsultation.bind");
@@ -59,7 +59,7 @@ class ServiceTokenGuardTest {
         when(serviceTokenProvider.parseAndValidate("bad", "patient-service"))
                 .thenThrow(new BusinessException(ErrorCode.SERVICE_AUTH_REQUIRED));
 
-        assertBusinessError(() -> guard.requireScope("Bearer bad", "patient.preconsultation.bind"),
+        assertBusinessError(() -> guard.requireScope("Bearer bad", "patient.preconsultation.bind", "trace-1"),
                 ErrorCode.SERVICE_AUTH_REQUIRED);
     }
 
@@ -73,7 +73,7 @@ class ServiceTokenGuardTest {
         doThrow(new BusinessException(ErrorCode.SERVICE_SCOPE_DENIED))
                 .when(serviceTokenProvider).validateScope(claims, "patient.preconsultation.bind");
 
-        assertBusinessError(() -> guard.requireScope("Bearer token", "patient.preconsultation.bind"),
+        assertBusinessError(() -> guard.requireScope("Bearer token", "patient.preconsultation.bind", "trace-1"),
                 ErrorCode.SERVICE_SCOPE_DENIED);
     }
 

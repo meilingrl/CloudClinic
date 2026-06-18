@@ -20,8 +20,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("billing-service", "treatment-service",
                 "treatment.task.apply-payment-succeeded", "trace-1", "tenant-a");
 
-        assertThat(guard.requireScope("Bearer " + token,
-                "treatment.task.apply-payment-succeeded").getSubject()).isEqualTo("billing-service");
+        assertThat(guard.requireScope("Bearer " + token, "treatment.task.apply-payment-succeeded", "trace-1").getSubject()).isEqualTo("billing-service");
     }
 
     @Test
@@ -29,8 +28,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("billing-service", "billing-service",
                 "treatment.task.apply-payment-succeeded", "trace-1", "tenant-a");
 
-        assertThatThrownBy(() -> guard.requireScope("Bearer " + token,
-                "treatment.task.apply-payment-succeeded")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> guard.requireScope("Bearer " + token, "treatment.task.apply-payment-succeeded", "trace-1")).isInstanceOf(BusinessException.class);
     }
 
     @Test

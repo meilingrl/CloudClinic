@@ -22,6 +22,7 @@ import com.neusoft.cloudclinic.auth.dto.RefreshResponse;
 import com.neusoft.cloudclinic.auth.dto.ReplaceRolePermissionsRequest;
 import com.neusoft.cloudclinic.auth.dto.SwitchRoleRequest;
 import com.neusoft.cloudclinic.auth.dto.SwitchRoleResponse;
+import com.neusoft.cloudclinic.auth.dto.ValidateTokenVersionRequest;
 import com.neusoft.cloudclinic.auth.event.PermissionChangedEventPayload;
 import com.neusoft.cloudclinic.auth.repository.PermissionDefinitionRepository;
 import com.neusoft.cloudclinic.auth.repository.RefreshTokenRepository;
@@ -277,6 +278,70 @@ class AuthApplicationServiceTest {
 
         assertThat(response.getActiveRole()).isEqualTo("DOCTOR");
         assertThat(response.getPermissions()).containsExactly("auth.permissions");
+    }
+
+    @Test
+    void validateTokenVersionAcceptsCurrentVersions() {
+        UserAccount account = activeAccount();
+        account.setTokenVersion(3L);
+        account.setPermissionsVersion(5L);
+
+        when(userAccountRepository.findByAccountId(1L)).thenReturn(Optional.of(account));
+
+        var response = service.validateTokenVersion(
+                new ValidateTokenVersionRequest(1L, "DOCTOR", "default", 5L, 3L));
+
+        assertThat(response.accountId()).isEqualTo(1L);
+        assertThat(response.accountStatus()).isEqualTo("ACTIVE");
+        assertThat(response.permissionsVersion()).isEqualTo(5L);
+        assertThat(response.tokenVersion()).isEqualTo(3L);
+    }
+
+    @Test
+    void validateTokenVersionRejectsStaleTokenVersion() {
+        UserAccount account = activeAccount();
+        account.setTokenVersion(3L);
+
+        when(userAccountRepository.findByAccountId(1L)).thenReturn(Optional.of(account));
+
+        assertThatThrownBy(() -> service.validateTokenVersion(
+                new ValidateTokenVersionRequest(1L, "DOCTOR", "default", 0L, 2L)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.TOKEN_REVOKED);
+    }
+
+    @Test
+    void validateTokenVersionRejectsStalePermissionsVersion() {
+        UserAccount account = activeAccount();
+        account.setPermissionsVersion(5L);
+
+        when(userAccountRepository.findByAccountId(1L)).thenReturn(Optional.of(account));
+
+        assertThatThrownBy(() -> service.validateTokenVersion(
+                new ValidateTokenVersionRequest(1L, "DOCTOR", "default", 4L, 0L)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.PERMISSION_VERSION_EXPIRED);
+    }
+
+    @Test
+    void validateTokenVersionRejectsRoleOrTenantMismatch() {
+        UserAccount account = activeAccount();
+
+        when(userAccountRepository.findByAccountId(1L)).thenReturn(Optional.of(account));
+
+        assertThatThrownBy(() -> service.validateTokenVersion(
+                new ValidateTokenVersionRequest(1L, "ADMIN", "default", 0L, 0L)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.AUTH_REQUIRED);
+
+        assertThatThrownBy(() -> service.validateTokenVersion(
+                new ValidateTokenVersionRequest(1L, "DOCTOR", "other", 0L, 0L)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.AUTH_REQUIRED);
     }
 
     @Test

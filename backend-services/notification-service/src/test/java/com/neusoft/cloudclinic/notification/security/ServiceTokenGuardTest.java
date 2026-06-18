@@ -18,13 +18,13 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("billing-service", "notification-service",
                 "notification.publish", "trace-1", "tenant-a");
 
-        assertThat(guard.requireScope("Bearer " + token, "notification.publish").getSubject())
+        assertThat(guard.requireScope("Bearer " + token, "notification.publish", "trace-1").getSubject())
                 .isEqualTo("billing-service");
     }
 
     @Test
     void requireScopeRejectsMissingBearer() {
-        assertThatThrownBy(() -> guard.requireScope(null, "notification.publish"))
+        assertThatThrownBy(() -> guard.requireScope(null, "notification.publish", "trace-1"))
                 .isInstanceOf(BusinessException.class);
     }
 

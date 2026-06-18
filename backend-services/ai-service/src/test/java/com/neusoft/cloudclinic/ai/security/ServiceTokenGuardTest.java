@@ -21,7 +21,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("patient-service", "ai-service",
                 "ai.scene.invoke", "trace-1", "tenant-a");
 
-        assertThat(guard.requireScope("Bearer " + token, "ai.scene.invoke").getSubject())
+        assertThat(guard.requireScope("Bearer " + token, "ai.scene.invoke", "trace-1").getSubject())
                 .isEqualTo("patient-service");
     }
 
@@ -30,8 +30,17 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("ops-service", "ai-service",
                 "ai.knowledge.manage", "trace-2", "tenant-a");
 
-        assertThat(guard.requireScope("Bearer " + token, "ai.knowledge.manage").getSubject())
+        assertThat(guard.requireScope("Bearer " + token, "ai.knowledge.manage", "trace-2").getSubject())
                 .isEqualTo("ops-service");
+    }
+
+    @Test
+    void requireScopeRejectsTraceIdMismatch() {
+        String token = provider.generateToken("patient-service", "ai-service",
+                "ai.scene.invoke", "trace-token", "tenant-a");
+
+        assertThatThrownBy(() -> guard.requireScope("Bearer " + token, "ai.scene.invoke", "trace-header"))
+                .isInstanceOf(BusinessException.class);
     }
 
     @Test
@@ -39,7 +48,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("patient-service", "patient-service",
                 "ai.scene.invoke", "trace-1", "tenant-a");
 
-        assertThatThrownBy(() -> guard.requireScope("Bearer " + token, "ai.scene.invoke"))
+        assertThatThrownBy(() -> guard.requireScope("Bearer " + token, "ai.scene.invoke", "trace-1"))
                 .isInstanceOf(BusinessException.class);
     }
 

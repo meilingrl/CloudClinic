@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.prescription.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.prescription.application.PrescriptionApplicationService;
 import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
 import com.neusoft.cloudclinic.prescription.dto.ApplyRefundTerminalEventRequest;
@@ -29,23 +30,26 @@ public class InternalPrescriptionController {
 
     @PostMapping("/payment-succeeded-events")
     public Result<PrescriptionResponse> applyPaymentSucceeded(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody ApplyPaymentSucceededEventRequest request) {
-        serviceTokenGuard.requireScope(authorization, "prescription.payment.apply-succeeded");
+        serviceTokenGuard.requireScope(authorization, "prescription.payment.apply-succeeded", traceId);
         return Result.success(prescriptionApplicationService.applyPaymentSucceeded(request));
     }
 
     @PostMapping("/refund-terminal-events")
     public Result<PrescriptionResponse> applyRefundTerminal(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody ApplyRefundTerminalEventRequest request) {
-        serviceTokenGuard.requireScope(authorization, "prescription.refund.apply-terminal");
+        serviceTokenGuard.requireScope(authorization, "prescription.refund.apply-terminal", traceId);
         return Result.success(prescriptionApplicationService.applyRefundTerminal(request));
     }
 
     @PostMapping("/compensations/{prescriptionId}/retry-withdraw")
     public Result<PrescriptionResponse> retryWithdrawCompensation(
             @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @PathVariable Long prescriptionId) {
-        serviceTokenGuard.requireScope(authorization, "prescription.compensation.retry");
+        serviceTokenGuard.requireScope(authorization, "prescription.compensation.retry", traceId);
         return Result.success(prescriptionApplicationService.retryWithdrawCompensation(prescriptionId));
     }
 }

@@ -21,8 +21,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("ai-service", "medical-record-service",
                 "medical-record.draft.ai-final.write", "trace-1", "tenant-a");
 
-        assertThat(guard.requireScope("Bearer " + token,
-                "medical-record.draft.ai-final.write").getSubject()).isEqualTo("ai-service");
+        assertThat(guard.requireScope("Bearer " + token, "medical-record.draft.ai-final.write", "trace-1").getSubject()).isEqualTo("ai-service");
     }
 
     @Test
@@ -30,8 +29,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("ai-service", "ai-service",
                 "medical-record.draft.ai-final.write", "trace-1", "tenant-a");
 
-        assertThatThrownBy(() -> guard.requireScope("Bearer " + token,
-                "medical-record.draft.ai-final.write")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> guard.requireScope("Bearer " + token, "medical-record.draft.ai-final.write", "trace-1")).isInstanceOf(BusinessException.class);
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.notification.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.notification.application.NotificationApplicationService;
 import com.neusoft.cloudclinic.notification.dto.NotificationPublishResult;
 import com.neusoft.cloudclinic.notification.dto.NotificationRequestedEventRequest;
@@ -29,8 +30,9 @@ public class InternalNotificationController {
     @PostMapping("/events/notification-requested")
     public Result<NotificationPublishResult> handleNotificationRequested(
             @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody NotificationRequestedEventRequest request) {
-        serviceTokenGuard.requireScope(authorization, "notification.publish");
+        serviceTokenGuard.requireScope(authorization, "notification.publish", traceId);
         return Result.success(notificationApplicationService.handleNotificationRequested(request));
     }
 }

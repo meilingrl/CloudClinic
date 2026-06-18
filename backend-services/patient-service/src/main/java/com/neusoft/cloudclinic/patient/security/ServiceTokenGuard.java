@@ -17,7 +17,7 @@ public class ServiceTokenGuard {
         this.serviceTokenProvider = serviceTokenProvider;
     }
 
-    public Claims requireScope(String authorization, String requiredScope) {
+    public Claims requireScope(String authorization, String requiredScope, String traceId) {
         if (authorization == null || authorization.isBlank() || !authorization.startsWith(BEARER_PREFIX)) {
             throw new BusinessException(ErrorCode.SERVICE_AUTH_REQUIRED);
         }
@@ -27,6 +27,7 @@ public class ServiceTokenGuard {
         }
         Jws<Claims> jws = serviceTokenProvider.parseAndValidate(token, "patient-service");
         serviceTokenProvider.validateScope(jws.getPayload(), requiredScope);
+        serviceTokenProvider.validateTraceId(jws.getPayload(), traceId);
         return jws.getPayload();
     }
 }

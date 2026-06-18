@@ -6,6 +6,8 @@ import com.neusoft.cloudclinic.auth.dto.BindAccountRolesRequest;
 import com.neusoft.cloudclinic.auth.dto.DisableAccountRequest;
 import com.neusoft.cloudclinic.auth.dto.PermissionMutationResponse;
 import com.neusoft.cloudclinic.auth.dto.ReplaceRolePermissionsRequest;
+import com.neusoft.cloudclinic.auth.dto.TokenVersionValidationResponse;
+import com.neusoft.cloudclinic.auth.dto.ValidateTokenVersionRequest;
 import com.neusoft.cloudclinic.common.api.Result;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
@@ -33,27 +35,39 @@ public class InternalAuthController {
     @PutMapping("/accounts/{accountId}/roles")
     public Result<PermissionMutationResponse> bindAccountRoles(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestHeader(value = "X-Trace-Id", required = false) String traceId,
             @PathVariable Long accountId,
             @RequestBody @Valid BindAccountRolesRequest request) {
-        serviceTokenGuard.requireScope(authorization, "auth.account.bind");
+        serviceTokenGuard.requireScope(authorization, "auth.account.bind", traceId);
         return Result.success(authApplicationService.bindAccountRoles(accountId, request, "bind account roles"));
     }
 
     @PostMapping("/accounts/{accountId}/disable")
     public Result<PermissionMutationResponse> disableAccount(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestHeader(value = "X-Trace-Id", required = false) String traceId,
             @PathVariable Long accountId,
             @RequestBody @Valid DisableAccountRequest request) {
-        serviceTokenGuard.requireScope(authorization, "auth.account.disable");
+        serviceTokenGuard.requireScope(authorization, "auth.account.disable", traceId);
         return Result.success(authApplicationService.disableAccount(accountId, request));
     }
 
     @PutMapping("/roles/{roleCode}/permissions")
     public Result<PermissionMutationResponse> replaceRolePermissions(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestHeader(value = "X-Trace-Id", required = false) String traceId,
             @PathVariable String roleCode,
             @RequestBody @Valid ReplaceRolePermissionsRequest request) {
-        serviceTokenGuard.requireScope(authorization, "auth.permission.bind");
+        serviceTokenGuard.requireScope(authorization, "auth.permission.bind", traceId);
         return Result.success(authApplicationService.replaceRolePermissions(roleCode, request));
+    }
+
+    @PostMapping("/token-version/validate")
+    public Result<TokenVersionValidationResponse> validateTokenVersion(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestHeader(value = "X-Trace-Id", required = false) String traceId,
+            @RequestBody @Valid ValidateTokenVersionRequest request) {
+        serviceTokenGuard.requireScope(authorization, "auth.token-version.validate", traceId);
+        return Result.success(authApplicationService.validateTokenVersion(request));
     }
 }

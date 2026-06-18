@@ -19,7 +19,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("registration-service", "billing-service",
                 "billing.charge.create", "trace-1", "default");
 
-        var claims = guard.requireScope(SecurityConstants.BEARER_PREFIX + token, "billing.charge.create");
+        var claims = guard.requireScope(SecurityConstants.BEARER_PREFIX + token, "billing.charge.create", "trace-1");
 
         assertThat(claims.getSubject()).isEqualTo("registration-service");
     }
@@ -29,13 +29,12 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("registration-service", "billing-service",
                 "billing.payment.create", "trace-1", "default");
 
-        assertThatThrownBy(() -> guard.requireScope(SecurityConstants.BEARER_PREFIX + token,
-                "billing.charge.create")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> guard.requireScope(SecurityConstants.BEARER_PREFIX + token, "billing.charge.create", "trace-1")).isInstanceOf(BusinessException.class);
     }
 
     @Test
     void requireScopeRejectsMissingBearerToken() {
-        assertThatThrownBy(() -> guard.requireScope("", "billing.charge.create"))
+        assertThatThrownBy(() -> guard.requireScope("", "billing.charge.create", "trace-1"))
                 .isInstanceOf(BusinessException.class);
     }
 

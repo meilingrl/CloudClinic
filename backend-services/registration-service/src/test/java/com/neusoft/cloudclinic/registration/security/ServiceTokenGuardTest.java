@@ -17,7 +17,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("billing-service", "registration-service",
                 "registration.payment.apply", "trace-1", "default");
 
-        var claims = guard.requireScope("Bearer " + token, "registration.payment.apply");
+        var claims = guard.requireScope("Bearer " + token, "registration.payment.apply", "trace-1");
 
         assertThat(claims.getSubject()).isEqualTo("billing-service");
     }
@@ -26,7 +26,7 @@ class ServiceTokenGuardTest {
     void requireScopeRejectsMissingToken() {
         ServiceTokenGuard guard = new ServiceTokenGuard(new ServiceTokenProvider(properties()));
 
-        assertThatThrownBy(() -> guard.requireScope(null, "registration.payment.apply"))
+        assertThatThrownBy(() -> guard.requireScope(null, "registration.payment.apply", "trace-1"))
                 .isInstanceOf(BusinessException.class);
     }
 

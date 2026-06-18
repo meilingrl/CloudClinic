@@ -5,6 +5,7 @@ import com.neusoft.cloudclinic.auth.application.ServiceTokenGuard;
 import com.neusoft.cloudclinic.auth.dto.InternalPatientLoginRequest;
 import com.neusoft.cloudclinic.auth.dto.InternalPatientLoginResponse;
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,8 +28,9 @@ public class InternalPatientAuthController {
 
     @PostMapping("/login")
     public Result<InternalPatientLoginResponse> login(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody InternalPatientLoginRequest request) {
-        serviceTokenGuard.requireScope(authorization, "auth.patient.login");
+        serviceTokenGuard.requireScope(authorization, "auth.patient.login", traceId);
         return Result.success(patientInternalLoginService.login(request));
     }
 }

@@ -31,15 +31,17 @@ public class InternalAiController {
 
     @PostMapping("/scenes/invoke")
     public Result<AiSceneResponse> invoke(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody AiSceneRequest request) {
-        serviceTokenGuard.requireScope(authorization, "ai.scene.invoke");
+        serviceTokenGuard.requireScope(authorization, "ai.scene.invoke", traceId);
         return Result.success(aiApplicationService.invoke(request));
     }
 
     @PostMapping("/stream-sessions")
     public Result<AiStreamSessionResponse> createStreamSession(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody AiStreamCreateRequest request) {
-        serviceTokenGuard.requireScope(authorization, "ai.stream.manage");
+        serviceTokenGuard.requireScope(authorization, "ai.stream.manage", traceId);
         return Result.success(aiApplicationService.createStreamSession(request));
     }
 
@@ -47,7 +49,7 @@ public class InternalAiController {
     public Result<AiStreamSessionResponse> appendChunk(@RequestHeader("Authorization") String authorization,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @PathVariable String sessionNo, @Valid @RequestBody AiStreamChunkRequest request) {
-        serviceTokenGuard.requireScope(authorization, "ai.stream.manage");
+        serviceTokenGuard.requireScope(authorization, "ai.stream.manage", traceId);
         return Result.success(aiApplicationService.appendChunk(sessionNo, request, traceId));
     }
 }

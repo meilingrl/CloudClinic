@@ -39,6 +39,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 class InternalPatientAuthControllerTest {
 
+    private static final String TRACE_ID = "trace-1";
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -58,11 +60,12 @@ class InternalPatientAuthControllerTest {
 
     @Test
     void loginRejectsWrongAudience() throws Exception {
-        when(serviceTokenGuard.requireScope("Bearer wrong-aud-token", "auth.patient.login"))
+        when(serviceTokenGuard.requireScope("Bearer wrong-aud-token", "auth.patient.login", TRACE_ID))
                 .thenThrow(new BusinessException(ErrorCode.SERVICE_AUTH_REQUIRED));
 
         mockMvc.perform(post("/api/auth/internal/patient/login")
                         .header("Authorization", "Bearer wrong-aud-token")
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body()))
                 .andExpect(status().isUnauthorized())
@@ -71,11 +74,12 @@ class InternalPatientAuthControllerTest {
 
     @Test
     void loginRejectsMissingAuthPatientLoginScope() throws Exception {
-        when(serviceTokenGuard.requireScope("Bearer no-scope-token", "auth.patient.login"))
+        when(serviceTokenGuard.requireScope("Bearer no-scope-token", "auth.patient.login", TRACE_ID))
                 .thenThrow(new BusinessException(ErrorCode.SERVICE_SCOPE_DENIED));
 
         mockMvc.perform(post("/api/auth/internal/patient/login")
                         .header("Authorization", "Bearer no-scope-token")
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body()))
                 .andExpect(status().isForbidden())
@@ -84,12 +88,13 @@ class InternalPatientAuthControllerTest {
 
     @Test
     void loginSuccessCallsServiceAndReturnsResult() throws Exception {
-        when(serviceTokenGuard.requireScope("Bearer svc-token", "auth.patient.login"))
+        when(serviceTokenGuard.requireScope("Bearer svc-token", "auth.patient.login", TRACE_ID))
                 .thenReturn(Jwts.claims().subject("patient-service").build());
         when(patientInternalLoginService.login(any())).thenReturn(response());
 
         mockMvc.perform(post("/api/auth/internal/patient/login")
                         .header("Authorization", "Bearer svc-token")
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body()))
                 .andExpect(status().isOk())

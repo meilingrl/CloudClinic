@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.auth.controller;
 import com.neusoft.cloudclinic.auth.application.AuthApplicationService;
 import com.neusoft.cloudclinic.auth.application.ServiceTokenGuard;
 import com.neusoft.cloudclinic.auth.dto.PermissionMutationResponse;
+import com.neusoft.cloudclinic.auth.dto.TokenVersionValidationResponse;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.exception.GlobalExceptionHandler;
@@ -37,6 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class InternalAuthControllerTest {
 
     private static final String AUTHORIZATION = "Bearer service-token";
+    private static final String TRACE_ID = "trace-1";
 
     @Autowired
     private MockMvc mockMvc;
@@ -50,7 +52,7 @@ class InternalAuthControllerTest {
     @Test
     void missingHeaderOnBindRolesReachesGuardInsteadOfMvcRequiredHeaderFailure() throws Exception {
         doThrow(new BusinessException(ErrorCode.SERVICE_AUTH_REQUIRED))
-                .when(serviceTokenGuard).requireScope(isNull(), eq("auth.account.bind"));
+                .when(serviceTokenGuard).requireScope(isNull(), eq("auth.account.bind"), isNull());
 
         mockMvc.perform(put("/api/internal/auth/accounts/1/roles")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -58,13 +60,13 @@ class InternalAuthControllerTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("SERVICE_AUTH_REQUIRED"));
 
-        verify(serviceTokenGuard).requireScope(null, "auth.account.bind");
+        verify(serviceTokenGuard).requireScope(null, "auth.account.bind", null);
     }
 
     @Test
     void missingHeaderOnDisableAccountReachesGuardInsteadOfMvcRequiredHeaderFailure() throws Exception {
         doThrow(new BusinessException(ErrorCode.SERVICE_AUTH_REQUIRED))
-                .when(serviceTokenGuard).requireScope(isNull(), eq("auth.account.disable"));
+                .when(serviceTokenGuard).requireScope(isNull(), eq("auth.account.disable"), isNull());
 
         mockMvc.perform(post("/api/internal/auth/accounts/1/disable")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -76,13 +78,13 @@ class InternalAuthControllerTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("SERVICE_AUTH_REQUIRED"));
 
-        verify(serviceTokenGuard).requireScope(null, "auth.account.disable");
+        verify(serviceTokenGuard).requireScope(null, "auth.account.disable", null);
     }
 
     @Test
     void missingHeaderOnReplaceRolePermissionsReachesGuardInsteadOfMvcRequiredHeaderFailure() throws Exception {
         doThrow(new BusinessException(ErrorCode.SERVICE_AUTH_REQUIRED))
-                .when(serviceTokenGuard).requireScope(isNull(), eq("auth.permission.bind"));
+                .when(serviceTokenGuard).requireScope(isNull(), eq("auth.permission.bind"), isNull());
 
         mockMvc.perform(put("/api/internal/auth/roles/DOCTOR/permissions")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -90,7 +92,7 @@ class InternalAuthControllerTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("SERVICE_AUTH_REQUIRED"));
 
-        verify(serviceTokenGuard).requireScope(null, "auth.permission.bind");
+        verify(serviceTokenGuard).requireScope(null, "auth.permission.bind", null);
     }
 
     @Test
@@ -101,6 +103,7 @@ class InternalAuthControllerTest {
 
         mockMvc.perform(put("/api/internal/auth/accounts/42/roles")
                         .header("Authorization", AUTHORIZATION)
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(bindRolesJson()))
                 .andExpect(status().isOk())
@@ -108,7 +111,7 @@ class InternalAuthControllerTest {
                 .andExpect(jsonPath("$.data.affectedAccountCount").value(1))
                 .andExpect(jsonPath("$.data.affectedAccountIds[0]").value(42));
 
-        verify(serviceTokenGuard).requireScope(AUTHORIZATION, "auth.account.bind");
+        verify(serviceTokenGuard).requireScope(AUTHORIZATION, "auth.account.bind", TRACE_ID);
         verify(authApplicationService).bindAccountRoles(eq(42L), any(), eq("bind account roles"));
     }
 
@@ -119,6 +122,7 @@ class InternalAuthControllerTest {
 
         mockMvc.perform(post("/api/internal/auth/accounts/42/disable")
                         .header("Authorization", AUTHORIZATION)
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json("""
                                 {
@@ -128,7 +132,7 @@ class InternalAuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.affectedAccountIds[0]").value(42));
 
-        verify(serviceTokenGuard).requireScope(AUTHORIZATION, "auth.account.disable");
+        verify(serviceTokenGuard).requireScope(AUTHORIZATION, "auth.account.disable", TRACE_ID);
         verify(authApplicationService).disableAccount(eq(42L), any());
     }
 
@@ -139,13 +143,42 @@ class InternalAuthControllerTest {
 
         mockMvc.perform(put("/api/internal/auth/roles/DOCTOR/permissions")
                         .header("Authorization", AUTHORIZATION)
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(replacePermissionsJson()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.affectedAccountCount").value(2));
 
-        verify(serviceTokenGuard).requireScope(AUTHORIZATION, "auth.permission.bind");
+        verify(serviceTokenGuard).requireScope(AUTHORIZATION, "auth.permission.bind", TRACE_ID);
         verify(authApplicationService).replaceRolePermissions(eq("DOCTOR"), any());
+    }
+
+    @Test
+    void validateTokenVersionUsesServiceTokenScopeTraceIdAndWrapsResult() throws Exception {
+        when(authApplicationService.validateTokenVersion(any()))
+                .thenReturn(new TokenVersionValidationResponse(42L, "ACTIVE", 7L, 3L));
+
+        mockMvc.perform(post("/api/internal/auth/token-version/validate")
+                        .header("Authorization", AUTHORIZATION)
+                        .header("X-Trace-Id", TRACE_ID)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json("""
+                                {
+                                  "accountId": 42,
+                                  "activeRole": "DOCTOR",
+                                  "tenant": "default",
+                                  "permissionsVersion": 7,
+                                  "tokenVersion": 3
+                                }
+                                """)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("SUCCESS"))
+                .andExpect(jsonPath("$.data.accountId").value(42))
+                .andExpect(jsonPath("$.data.permissionsVersion").value(7))
+                .andExpect(jsonPath("$.data.tokenVersion").value(3));
+
+        verify(serviceTokenGuard).requireScope(AUTHORIZATION, "auth.token-version.validate", TRACE_ID);
+        verify(authApplicationService).validateTokenVersion(any());
     }
 
     @Test

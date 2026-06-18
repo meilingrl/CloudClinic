@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.registration.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.registration.application.RegistrationApplicationService;
 import com.neusoft.cloudclinic.registration.dto.RegistrationResponse;
 import com.neusoft.cloudclinic.registration.security.ServiceTokenGuard;
@@ -26,8 +27,9 @@ public class InternalCompensationController {
 
     @PostMapping("/{registrationId}/retry")
     public Result<RegistrationResponse> retry(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @PathVariable Long registrationId) {
-        serviceTokenGuard.requireScope(authorization, "registration.compensation.retry");
+        serviceTokenGuard.requireScope(authorization, "registration.compensation.retry", traceId);
         return Result.success(registrationApplicationService.retryCompensation(registrationId));
     }
 }

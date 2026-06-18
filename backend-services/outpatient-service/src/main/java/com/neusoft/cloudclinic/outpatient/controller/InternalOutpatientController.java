@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.outpatient.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.outpatient.application.OutpatientApplicationService;
 import com.neusoft.cloudclinic.outpatient.dto.ApplyRegistrationPaidEventRequest;
 import com.neusoft.cloudclinic.outpatient.dto.VisitCaseResponse;
@@ -27,8 +28,9 @@ public class InternalOutpatientController {
 
     @PostMapping("/registration-paid-events")
     public Result<VisitCaseResponse> applyRegistrationPaid(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody ApplyRegistrationPaidEventRequest request) {
-        serviceTokenGuard.requireScope(authorization, "outpatient.visit.apply-registration-paid");
+        serviceTokenGuard.requireScope(authorization, "outpatient.visit.apply-registration-paid", traceId);
         return Result.success(outpatientApplicationService.applyRegistrationPaid(request));
     }
 }

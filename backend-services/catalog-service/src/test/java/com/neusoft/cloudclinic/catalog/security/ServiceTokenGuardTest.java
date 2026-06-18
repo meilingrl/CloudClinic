@@ -21,11 +21,11 @@ class ServiceTokenGuardTest {
         ServiceTokenGuard guard = new ServiceTokenGuard(mock(ServiceTokenProvider.class));
 
         for (String authorization : List.of("", "Basic abc", "Bearer ")) {
-            assertThatThrownBy(() -> guard.requireScope(authorization, "catalog.schedule.reserve-preview"))
+            assertThatThrownBy(() -> guard.requireScope(authorization, "catalog.schedule.reserve-preview", "trace-1"))
                     .isInstanceOfSatisfying(BusinessException.class,
                             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.SERVICE_AUTH_REQUIRED));
         }
-        assertThatThrownBy(() -> guard.requireScope(null, "catalog.schedule.reserve-preview"))
+        assertThatThrownBy(() -> guard.requireScope(null, "catalog.schedule.reserve-preview", "trace-1"))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.SERVICE_AUTH_REQUIRED));
     }
@@ -41,7 +41,8 @@ class ServiceTokenGuardTest {
         when(provider.parseAndValidate("token", "catalog-service")).thenReturn(jws);
         when(jws.getPayload()).thenReturn(claims);
 
-        assertThat(guard.requireScope("Bearer token", "catalog.schedule.reserve-preview")).isSameAs(claims);
+        assertThat(guard.requireScope("Bearer token", "catalog.schedule.reserve-preview", "trace-1")).isSameAs(claims);
         verify(provider).validateScope(claims, "catalog.schedule.reserve-preview");
+        verify(provider).validateTraceId(claims, "trace-1");
     }
 }

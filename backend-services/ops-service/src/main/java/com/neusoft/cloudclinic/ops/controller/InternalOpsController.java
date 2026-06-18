@@ -33,7 +33,7 @@ public class InternalOpsController {
     public Result<OpsAggregateResponse> outbox(@RequestHeader(SecurityConstants.AUTHORIZATION_HEADER) String auth,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @RequestHeader(value = SecurityConstants.X_TENANT, required = false) String tenant) {
-        serviceTokenGuard.requireScope(auth, OpsEventStream.OUTBOX.readScope());
+        serviceTokenGuard.requireScope(auth, OpsEventStream.OUTBOX.readScope(), traceId);
         return Result.success(aggregationService.aggregate(OpsEventStream.OUTBOX, traceId, tenant));
     }
 
@@ -41,7 +41,7 @@ public class InternalOpsController {
     public Result<OpsAggregateResponse> inbox(@RequestHeader(SecurityConstants.AUTHORIZATION_HEADER) String auth,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @RequestHeader(value = SecurityConstants.X_TENANT, required = false) String tenant) {
-        serviceTokenGuard.requireScope(auth, OpsEventStream.INBOX.readScope());
+        serviceTokenGuard.requireScope(auth, OpsEventStream.INBOX.readScope(), traceId);
         return Result.success(aggregationService.aggregate(OpsEventStream.INBOX, traceId, tenant));
     }
 
@@ -50,7 +50,7 @@ public class InternalOpsController {
             @RequestHeader(SecurityConstants.AUTHORIZATION_HEADER) String auth,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @RequestHeader(value = SecurityConstants.X_TENANT, required = false) String tenant) {
-        serviceTokenGuard.requireScope(auth, OpsEventStream.DEAD_LETTER.readScope());
+        serviceTokenGuard.requireScope(auth, OpsEventStream.DEAD_LETTER.readScope(), traceId);
         return Result.success(aggregationService.aggregate(OpsEventStream.DEAD_LETTER, traceId, tenant));
     }
 
@@ -61,7 +61,7 @@ public class InternalOpsController {
             @PathVariable String stream,
             @PathVariable Long eventId,
             @Valid @RequestBody OpsCommandRequest request) {
-        serviceTokenGuard.requireScope(auth, "ops.event.replay");
+        serviceTokenGuard.requireScope(auth, "ops.event.replay", traceId);
         return Result.success(aggregationService.replay(parseStream(stream), eventId, request, traceId,
                 idempotencyKey));
     }
@@ -73,7 +73,7 @@ public class InternalOpsController {
             @PathVariable String stream,
             @PathVariable Long eventId,
             @Valid @RequestBody OpsCommandRequest request) {
-        serviceTokenGuard.requireScope(auth, "ops.event.skip");
+        serviceTokenGuard.requireScope(auth, "ops.event.skip", traceId);
         return Result.success(aggregationService.skip(parseStream(stream), eventId, request, traceId,
                 idempotencyKey));
     }

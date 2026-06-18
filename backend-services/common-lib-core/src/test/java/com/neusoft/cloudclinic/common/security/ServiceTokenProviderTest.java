@@ -325,4 +325,46 @@ class ServiceTokenProviderTest {
             assertThat(props.getIssuer()).isEqualTo("cloudclinic");
         }
     }
+
+    @Nested
+    @DisplayName("validateTraceId 行为契约")
+    class ValidateTraceId {
+
+        @Test
+        @DisplayName("正常路径：token traceId 与请求头 X-Trace-Id 一致时通过")
+        void passesForMatchingTraceId() {
+            String token = provider.generateToken("auth-service", "patient-service",
+                    "patient.read", "trace-123", "tenant1");
+            Claims claims = provider.parseClaims(token);
+
+            assertThatCode(() -> provider.validateTraceId(claims, " trace-123 "))
+                    .doesNotThrowAnyException();
+        }
+
+        @Test
+        @DisplayName("错误路径：请求头 traceId 缺失抛 SERVICE_AUTH_REQUIRED")
+        void throwsForMissingHeaderTraceId() {
+            String token = provider.generateToken("auth-service", "patient-service",
+                    "patient.read", "trace-123", "tenant1");
+            Claims claims = provider.parseClaims(token);
+
+            assertThatThrownBy(() -> provider.validateTraceId(claims, null))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
+                            .isEqualTo(ErrorCode.SERVICE_AUTH_REQUIRED));
+        }
+
+        @Test
+        @DisplayName("错误路径：token traceId 与请求头 X-Trace-Id 不一致抛 SERVICE_AUTH_REQUIRED")
+        void throwsForMismatchedTraceId() {
+            String token = provider.generateToken("auth-service", "patient-service",
+                    "patient.read", "trace-token", "tenant1");
+            Claims claims = provider.parseClaims(token);
+
+            assertThatThrownBy(() -> provider.validateTraceId(claims, "trace-header"))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode())
+                            .isEqualTo(ErrorCode.SERVICE_AUTH_REQUIRED));
+        }
+    }
 }

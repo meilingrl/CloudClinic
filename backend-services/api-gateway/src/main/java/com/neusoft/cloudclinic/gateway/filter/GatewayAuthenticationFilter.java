@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.gateway.filter;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.gateway.auth.GatewayAuthProperties;
+import com.neusoft.cloudclinic.gateway.auth.GatewayAuthVersionClient;
 import com.neusoft.cloudclinic.gateway.auth.GatewayJwtClaims;
 import com.neusoft.cloudclinic.gateway.auth.GatewayJwtVerifier;
 import com.neusoft.cloudclinic.gateway.auth.GatewayTokenExtractor;
@@ -28,14 +29,16 @@ public class GatewayAuthenticationFilter implements GlobalFilter, Ordered {
     private final GatewayAuthProperties properties;
     private final GatewayTokenExtractor tokenExtractor;
     private final GatewayJwtVerifier jwtVerifier;
+    private final GatewayAuthVersionClient authVersionClient;
     private final GatewayErrorWriter errorWriter;
     private final PathPatternParser pathPatternParser = new PathPatternParser();
 
     public GatewayAuthenticationFilter(GatewayAuthProperties properties, GatewayTokenExtractor tokenExtractor,
-            GatewayJwtVerifier jwtVerifier, GatewayErrorWriter errorWriter) {
+            GatewayJwtVerifier jwtVerifier, GatewayAuthVersionClient authVersionClient, GatewayErrorWriter errorWriter) {
         this.properties = properties;
         this.tokenExtractor = tokenExtractor;
         this.jwtVerifier = jwtVerifier;
+        this.authVersionClient = authVersionClient;
         this.errorWriter = errorWriter;
     }
 
@@ -53,12 +56,17 @@ public class GatewayAuthenticationFilter implements GlobalFilter, Ordered {
         }
         try {
             GatewayJwtClaims claims = jwtVerifier.verify(token.get());
+            String traceId = traceId(exchange);
             ServerHttpRequest mutatedRequest = request.mutate()
-                    .headers(headers -> applyAuthHeaders(headers, token.get(), claims, traceId(exchange)))
+                    .headers(headers -> applyAuthHeaders(headers, token.get(), claims, traceId))
                     .build();
             exchange.getAttributes().put(GatewayExchangeAttributes.JWT_CLAIMS, claims);
             exchange.getAttributes().put(GatewayExchangeAttributes.RAW_TOKEN, token.get());
-            return chain.filter(exchange.mutate().request(mutatedRequest).build());
+            ServerWebExchange mutatedExchange = exchange.mutate().request(mutatedRequest).build();
+            return authVersionClient.validate(claims, traceId)
+                    .then(Mono.defer(() -> chain.filter(mutatedExchange)))
+                    .onErrorResume(BusinessException.class,
+                            ex -> errorWriter.write(exchange, ex.getErrorCode(), ex.getDetailMessage()));
         } catch (BusinessException ex) {
             return errorWriter.write(exchange, ex.getErrorCode(), ex.getDetailMessage());
         }

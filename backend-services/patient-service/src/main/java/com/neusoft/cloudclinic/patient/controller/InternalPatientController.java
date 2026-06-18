@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.patient.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.patient.application.PreConsultationApplicationService;
 import com.neusoft.cloudclinic.patient.dto.BindPreConsultationRequest;
 import com.neusoft.cloudclinic.patient.dto.InternalDoctorInitialSummaryResponse;
@@ -31,29 +32,35 @@ public class InternalPatientController {
 
     @PostMapping("/pre-consultations/bind-registration")
     public Result<PreConsultationSessionResponse> bindRegistration(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody BindPreConsultationRequest request) {
-        Claims claims = serviceTokenGuard.requireScope(authorization, "patient.preconsultation.bind");
+        Claims claims = serviceTokenGuard.requireScope(authorization, "patient.preconsultation.bind", traceId);
         return Result.success(preConsultationApplicationService.bindRegistration(request, claims.getSubject()));
     }
 
     @PostMapping("/pre-consultations/bind-visit")
     public Result<PreConsultationSessionResponse> bindVisit(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody BindPreConsultationRequest request) {
-        Claims claims = serviceTokenGuard.requireScope(authorization, "patient.preconsultation.bind");
+        Claims claims = serviceTokenGuard.requireScope(authorization, "patient.preconsultation.bind", traceId);
         return Result.success(preConsultationApplicationService.bindVisit(request, claims.getSubject()));
     }
 
     @GetMapping("/pre-consultations/registrations/{registrationId}/summary")
     public Result<InternalDoctorInitialSummaryResponse> getByRegistration(
-            @RequestHeader("Authorization") String authorization, @PathVariable Long registrationId) {
-        serviceTokenGuard.requireScope(authorization, "patient.summary.read");
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @PathVariable Long registrationId) {
+        serviceTokenGuard.requireScope(authorization, "patient.summary.read", traceId);
         return Result.success(preConsultationApplicationService.getDoctorInitialSummaryByRegistration(registrationId));
     }
 
     @GetMapping("/pre-consultations/visit-cases/{visitCaseId}/summary")
     public Result<InternalDoctorInitialSummaryResponse> getByVisitCase(
-            @RequestHeader("Authorization") String authorization, @PathVariable Long visitCaseId) {
-        serviceTokenGuard.requireScope(authorization, "patient.summary.read");
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @PathVariable Long visitCaseId) {
+        serviceTokenGuard.requireScope(authorization, "patient.summary.read", traceId);
         return Result.success(preConsultationApplicationService.getDoctorInitialSummaryByVisitCase(visitCaseId));
     }
 }

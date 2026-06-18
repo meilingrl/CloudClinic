@@ -20,6 +20,8 @@ import com.neusoft.cloudclinic.auth.dto.RefreshResponse;
 import com.neusoft.cloudclinic.auth.dto.ReplaceRolePermissionsRequest;
 import com.neusoft.cloudclinic.auth.dto.SwitchRoleRequest;
 import com.neusoft.cloudclinic.auth.dto.SwitchRoleResponse;
+import com.neusoft.cloudclinic.auth.dto.TokenVersionValidationResponse;
+import com.neusoft.cloudclinic.auth.dto.ValidateTokenVersionRequest;
 import com.neusoft.cloudclinic.auth.event.PermissionChangedEventPayload;
 import com.neusoft.cloudclinic.auth.repository.PermissionDefinitionRepository;
 import com.neusoft.cloudclinic.auth.repository.RefreshTokenRepository;
@@ -198,6 +200,26 @@ public class AuthApplicationService {
         response.setPermissions(resolveEnabledPermissions(activeRole));
         response.setPermissionsVersion(valueOrZero(account.getPermissionsVersion()));
         return response;
+    }
+
+    @Transactional(readOnly = true)
+    public TokenVersionValidationResponse validateTokenVersion(ValidateTokenVersionRequest request) {
+        UserAccount account = userAccountRepository.findByAccountId(request.accountId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.AUTH_REQUIRED));
+        ensureActive(account);
+        if (!account.hasRole(request.activeRole()) || !Objects.equals(account.getTenant(), request.tenant())) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        long currentTokenVersion = valueOrZero(account.getTokenVersion());
+        long currentPermissionsVersion = valueOrZero(account.getPermissionsVersion());
+        if (request.tokenVersion() < currentTokenVersion) {
+            throw new BusinessException(ErrorCode.TOKEN_REVOKED);
+        }
+        if (request.permissionsVersion() < currentPermissionsVersion) {
+            throw new BusinessException(ErrorCode.PERMISSION_VERSION_EXPIRED);
+        }
+        return new TokenVersionValidationResponse(account.getAccountId(), account.getAccountStatus().name(),
+                currentPermissionsVersion, currentTokenVersion);
     }
 
     @Transactional

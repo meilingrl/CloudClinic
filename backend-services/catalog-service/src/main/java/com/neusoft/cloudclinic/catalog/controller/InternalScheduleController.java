@@ -6,6 +6,7 @@ import com.neusoft.cloudclinic.catalog.dto.ReservePreviewResponse;
 import com.neusoft.cloudclinic.catalog.dto.ReserveScheduleResponse;
 import com.neusoft.cloudclinic.catalog.security.ServiceTokenGuard;
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -31,16 +32,18 @@ public class InternalScheduleController {
     @PostMapping("/{id}/reserve-preview")
     public Result<ReservePreviewResponse> reservePreview(@PathVariable Long id,
             @RequestBody @Valid ReservePreviewRequest request,
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
-        serviceTokenGuard.requireScope(authorization, "catalog.schedule.reserve-preview");
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId) {
+        serviceTokenGuard.requireScope(authorization, "catalog.schedule.reserve-preview", traceId);
         return Result.success(applicationService.reservePreview(id, request));
     }
 
     @PostMapping("/{id}/reserve")
     public Result<ReserveScheduleResponse> reserve(@PathVariable Long id,
             @RequestBody @Valid ReservePreviewRequest request,
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
-        serviceTokenGuard.requireScope(authorization, "catalog.schedule.reserve");
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId) {
+        serviceTokenGuard.requireScope(authorization, "catalog.schedule.reserve", traceId);
         return Result.success(applicationService.reserve(id, request));
     }
 }

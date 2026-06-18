@@ -20,7 +20,7 @@ class ServiceTokenGuardTest {
     void requireScopeAcceptsOpsAudienceAndScope() {
         String token = provider.generateToken("api-gateway", "ops-service", "ops.outbox.read", "trace-1", "tenant-a");
 
-        assertThat(guard.requireScope("Bearer " + token, "ops.outbox.read").getSubject()).isEqualTo("api-gateway");
+        assertThat(guard.requireScope("Bearer " + token, "ops.outbox.read", "trace-1").getSubject()).isEqualTo("api-gateway");
     }
 
     @Test
@@ -28,7 +28,7 @@ class ServiceTokenGuardTest {
         String token = provider.generateToken("api-gateway", "billing-service", "ops.outbox.read", "trace-1",
                 "tenant-a");
 
-        assertThatThrownBy(() -> guard.requireScope("Bearer " + token, "ops.outbox.read"))
+        assertThatThrownBy(() -> guard.requireScope("Bearer " + token, "ops.outbox.read", "trace-1"))
                 .isInstanceOf(BusinessException.class);
     }
 

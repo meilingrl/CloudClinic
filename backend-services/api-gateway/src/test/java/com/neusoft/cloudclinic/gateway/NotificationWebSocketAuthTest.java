@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.neusoft.cloudclinic.common.security.JwtProperties;
 import com.neusoft.cloudclinic.common.security.JwtTokenProvider;
+import com.neusoft.cloudclinic.gateway.auth.GatewayAuthVersionClient;
 import com.neusoft.cloudclinic.gateway.filter.TraceIdWebFilter;
 import java.net.URI;
 import java.time.Duration;
@@ -20,6 +21,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.reactive.AutoConfigureWebTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -34,6 +36,9 @@ import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.client.WebsocketClientSpec;
 import reactor.netty.http.server.HttpServer;
 import reactor.netty.http.server.WebsocketServerSpec;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(classes = ApiGatewayApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureWebTestClient
@@ -59,6 +64,9 @@ class NotificationWebSocketAuthTest {
     @Autowired
     private WebTestClient webTestClient;
 
+    @MockBean
+    private GatewayAuthVersionClient authVersionClient;
+
     @LocalServerPort
     private int port;
 
@@ -79,6 +87,7 @@ class NotificationWebSocketAuthTest {
     @EnumSource(TokenMode.class)
     @DisplayName("/ws/notifications 支持三种 token 入口并透传认证 header")
     void tokenEntrancesInjectDownstreamHeaders(TokenMode mode) throws Exception {
+        when(authVersionClient.validate(any(), any())).thenReturn(Mono.empty());
         DOWNSTREAM_HEADERS.clear();
         String token = mode == TokenMode.PROTOCOL ? PROTOCOL_TOKEN : jwtTokenProvider.generateAccessToken(
                 44L, "DOCTOR", Set.of("DOCTOR"), null, null, null, null, "tenant-a", 6L, 2L);

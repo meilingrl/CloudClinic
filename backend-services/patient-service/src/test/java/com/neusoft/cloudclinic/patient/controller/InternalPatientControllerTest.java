@@ -44,6 +44,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 class InternalPatientControllerTest {
 
+    private static final String TRACE_ID = "trace-1";
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -55,18 +57,19 @@ class InternalPatientControllerTest {
 
     @Test
     void bindRegistrationRequiresServiceTokenGuard() throws Exception {
-        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.preconsultation.bind"))
+        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.preconsultation.bind", TRACE_ID))
                 .thenReturn(claims("registration-service"));
         when(preConsultationApplicationService.bindRegistration(any(), eq("registration-service")))
                 .thenReturn(session());
 
         mockMvc.perform(post("/api/internal/patient/pre-consultations/bind-registration")
                         .header("Authorization", "Bearer svc-token")
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType("application/json")
                         .content("{\"sessionId\":1,\"registrationId\":100}"))
                 .andExpect(status().isOk());
 
-        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.preconsultation.bind");
+        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.preconsultation.bind", TRACE_ID);
     }
 
     @Test
@@ -79,43 +82,48 @@ class InternalPatientControllerTest {
 
     @Test
     void bindVisitRequiresServiceTokenGuard() throws Exception {
-        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.preconsultation.bind"))
+        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.preconsultation.bind", TRACE_ID))
                 .thenReturn(claims("registration-service"));
         when(preConsultationApplicationService.bindVisit(any(), eq("registration-service"))).thenReturn(session());
 
         mockMvc.perform(post("/api/internal/patient/pre-consultations/bind-visit")
                         .header("Authorization", "Bearer svc-token")
+                        .header("X-Trace-Id", TRACE_ID)
                         .contentType("application/json")
                         .content("{\"sessionId\":1,\"visitCaseId\":200}"))
                 .andExpect(status().isOk());
 
-        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.preconsultation.bind");
+        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.preconsultation.bind", TRACE_ID);
     }
 
     @Test
     void getSummaryByRegistrationRequiresSummaryReadScope() throws Exception {
-        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.summary.read")).thenReturn(claims("doctor"));
+        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.summary.read", TRACE_ID))
+                .thenReturn(claims("doctor"));
         when(preConsultationApplicationService.getDoctorInitialSummaryByRegistration(100L))
                 .thenReturn(summary());
 
         mockMvc.perform(get("/api/internal/patient/pre-consultations/registrations/100/summary")
-                        .header("Authorization", "Bearer svc-token"))
+                        .header("Authorization", "Bearer svc-token")
+                        .header("X-Trace-Id", TRACE_ID))
                 .andExpect(status().isOk());
 
-        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.summary.read");
+        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.summary.read", TRACE_ID);
     }
 
     @Test
     void getSummaryByVisitCaseRequiresSummaryReadScope() throws Exception {
-        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.summary.read")).thenReturn(claims("doctor"));
+        when(serviceTokenGuard.requireScope("Bearer svc-token", "patient.summary.read", TRACE_ID))
+                .thenReturn(claims("doctor"));
         when(preConsultationApplicationService.getDoctorInitialSummaryByVisitCase(200L))
                 .thenReturn(summary());
 
         mockMvc.perform(get("/api/internal/patient/pre-consultations/visit-cases/200/summary")
-                        .header("Authorization", "Bearer svc-token"))
+                        .header("Authorization", "Bearer svc-token")
+                        .header("X-Trace-Id", TRACE_ID))
                 .andExpect(status().isOk());
 
-        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.summary.read");
+        verify(serviceTokenGuard).requireScope("Bearer svc-token", "patient.summary.read", TRACE_ID);
     }
 
     private Claims claims(String subject) {

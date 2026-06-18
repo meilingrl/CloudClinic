@@ -2,9 +2,12 @@ package com.neusoft.cloudclinic.gateway.filter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.config.JacksonConfig;
+import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.JwtProperties;
 import com.neusoft.cloudclinic.common.security.JwtTokenProvider;
+import com.neusoft.cloudclinic.gateway.auth.GatewayAuthVersionClient;
 import com.neusoft.cloudclinic.gateway.auth.GatewayAuthProperties;
 import com.neusoft.cloudclinic.gateway.auth.GatewayJwtVerifier;
 import com.neusoft.cloudclinic.gateway.auth.GatewayTokenExtractor;
@@ -19,16 +22,29 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class GatewayAuthenticationFilterTest {
 
     private final JwtTokenProvider jwtTokenProvider = new JwtTokenProvider(jwtProperties());
     private final GatewayTokenExtractor tokenExtractor = new GatewayTokenExtractor();
+    private final GatewayAuthVersionClient authVersionClient = mock(GatewayAuthVersionClient.class);
     private final GatewayAuthenticationFilter filter = new GatewayAuthenticationFilter(
             new GatewayAuthProperties(),
             tokenExtractor,
             new GatewayJwtVerifier(jwtTokenProvider),
+            authVersionClient,
             new GatewayErrorWriter(new JacksonConfig().objectMapper()));
+
+    GatewayAuthenticationFilterTest() {
+        when(authVersionClient.validate(any(), any())).thenReturn(Mono.empty());
+    }
 
     @Test
     @DisplayName("公开路径放行")
@@ -142,6 +158,29 @@ class GatewayAuthenticationFilterTest {
         assertThat(captured.get().getRequest().getHeaders().getFirst("X-Active-Role")).isEqualTo("DOCTOR");
         assertThat(captured.get().getRequest().getHeaders().getFirst("X-Tenant")).isEqualTo("tenant-a");
         assertThat(captured.get().getRequest().getHeaders().getFirst("X-Permissions-Version")).isEqualTo("7");
+        verify(authVersionClient).validate(any(), eq("trace-1"));
+    }
+
+    @Test
+    @DisplayName("auth-service 判定旧 permissionsVersion 时网关拒绝 token")
+    void stalePermissionsVersionRejectedByAuthVersionClient() {
+        String token = jwtTokenProvider.generateAccessToken(12L, "DOCTOR", Set.of("DOCTOR"),
+                null, 20L, 30L, 40L, "tenant-a", 6L, 2L);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/patient/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .header("X-Trace-Id", "trace-stale"));
+        new TraceIdWebFilter().filter(exchange, serverWebExchange -> reactor.core.publisher.Mono.empty()).block();
+        when(authVersionClient.validate(any(), eq("trace-stale")))
+                .thenReturn(Mono.error(new BusinessException(ErrorCode.PERMISSION_VERSION_EXPIRED)));
+        AtomicBoolean called = new AtomicBoolean(false);
+
+        filter.filter(exchange, serverWebExchange -> {
+            called.set(true);
+            return reactor.core.publisher.Mono.empty();
+        }).block();
+
+        assertThat(called).isFalse();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
     @Test

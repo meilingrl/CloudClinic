@@ -84,6 +84,14 @@ public class ServiceTokenProvider {
         throw new BusinessException(ErrorCode.SERVICE_SCOPE_DENIED);
     }
 
+    public void validateTraceId(Claims claims, String requestTraceId) {
+        String tokenTraceId = claims.get("traceId", String.class);
+        if (isBlank(tokenTraceId) || isBlank(requestTraceId)
+                || !tokenTraceId.trim().equals(requestTraceId.trim())) {
+            throw new BusinessException(ErrorCode.SERVICE_AUTH_REQUIRED);
+        }
+    }
+
     public Claims parseClaims(String token) {
         return Jwts.parser()
                 .verifyWith(signingKey)
@@ -94,5 +102,9 @@ public class ServiceTokenProvider {
 
     private SecretKey getSigningKey() {
         return signingKey;
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }

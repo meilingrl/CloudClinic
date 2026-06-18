@@ -164,6 +164,7 @@ class MedicalRecordServiceApplicationTest {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("X-Trace-Id", "trace-archive-92001");
         headers.setBearerAuth(serviceTokenProvider.generateToken("billing-service", "medical-record-service",
                 "medical-record.archive-readiness.write", "trace-archive-92001", "default"));
 

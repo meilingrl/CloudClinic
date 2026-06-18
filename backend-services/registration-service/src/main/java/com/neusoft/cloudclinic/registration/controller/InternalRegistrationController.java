@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.registration.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.registration.application.RegistrationApplicationService;
 import com.neusoft.cloudclinic.registration.dto.ApplyPaymentSucceededRequest;
 import com.neusoft.cloudclinic.registration.dto.RegistrationResponse;
@@ -27,8 +28,9 @@ public class InternalRegistrationController {
 
     @PostMapping("/payments/succeeded")
     public Result<RegistrationResponse> applyPaymentSucceeded(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody ApplyPaymentSucceededRequest request) {
-        serviceTokenGuard.requireScope(authorization, "registration.payment.apply");
+        serviceTokenGuard.requireScope(authorization, "registration.payment.apply", traceId);
         return Result.success(registrationApplicationService.applyPaymentSucceeded(request));
     }
 }
