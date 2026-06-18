@@ -9,6 +9,8 @@ public record PrescriptionResponse(Long id, String prescriptionNo, PrescriptionS
         Long medicalOrderId, Long visitCaseId, Long registrationId, Long patientId,
         Long doctorStaffId, Long departmentId, String diagnosisSummary, Long templateId,
         BigDecimal totalAmount, Long confirmedAiReviewId, String manualOverrideReason, String approvalReference,
-        Long chargeBillId, LocalDateTime confirmedAt, LocalDateTime withdrawnAt, LocalDateTime paidAt,
+        Long chargeBillId, String withdrawReason, String compensationStatus, String compensationAction,
+        String compensationContext, Integer compensationRetryCount, LocalDateTime nextCompensationRetryAt,
+        LocalDateTime confirmedAt, LocalDateTime withdrawnAt, LocalDateTime paidAt,
         Long version, List<PrescriptionItemResponse> items, PrescriptionPaymentResponse payment) {
 }

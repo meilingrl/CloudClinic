@@ -10,6 +10,7 @@ import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -38,5 +39,13 @@ public class InternalPrescriptionController {
             @Valid @RequestBody ApplyRefundTerminalEventRequest request) {
         serviceTokenGuard.requireScope(authorization, "prescription.refund.apply-terminal");
         return Result.success(prescriptionApplicationService.applyRefundTerminal(request));
+    }
+
+    @PostMapping("/compensations/{prescriptionId}/retry-withdraw")
+    public Result<PrescriptionResponse> retryWithdrawCompensation(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable Long prescriptionId) {
+        serviceTokenGuard.requireScope(authorization, "prescription.compensation.retry");
+        return Result.success(prescriptionApplicationService.retryWithdrawCompensation(prescriptionId));
     }
 }

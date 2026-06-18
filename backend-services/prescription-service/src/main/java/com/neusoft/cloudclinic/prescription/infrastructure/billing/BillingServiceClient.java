@@ -1,0 +1,47 @@
+package com.neusoft.cloudclinic.prescription.infrastructure.billing;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
+import com.neusoft.cloudclinic.common.security.ServiceTokenProvider;
+import com.neusoft.cloudclinic.prescription.dto.CancelChargeBillResult;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpHeaders;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+
+@Component
+public class BillingServiceClient {
+
+    private static final String CALLER_SERVICE = "prescription-service";
+    private static final String TARGET_SERVICE = "billing-service";
+
+    private final RestClient billingRestClient;
+    private final ServiceTokenProvider serviceTokenProvider;
+    private final ObjectMapper objectMapper;
+
+    public BillingServiceClient(@Qualifier("billingRestClient") RestClient billingRestClient,
+            ServiceTokenProvider serviceTokenProvider, ObjectMapper objectMapper) {
+        this.billingRestClient = billingRestClient;
+        this.serviceTokenProvider = serviceTokenProvider;
+        this.objectMapper = objectMapper;
+    }
+
+    public CancelChargeBillResult cancelUnpaidChargeBill(Long chargeBillId, String reason, String traceId,
+            String idempotencyKey) {
+        String token = serviceTokenProvider.generateToken(CALLER_SERVICE, TARGET_SERVICE, "billing.charge.cancel",
+                traceId, null);
+        JsonNode response = billingRestClient.post()
+                .uri("/api/internal/billing/charge-bills/{chargeBillId}/cancel-unpaid", chargeBillId)
+                .header(HttpHeaders.AUTHORIZATION, SecurityConstants.BEARER_PREFIX + token)
+                .header(SecurityConstants.X_TRACE_ID, traceId == null ? "" : traceId)
+                .header("Idempotency-Key", idempotencyKey == null ? "" : idempotencyKey)
+                .body(reason == null ? "" : reason)
+                .retrieve()
+                .body(JsonNode.class);
+        if (response == null || response.get("data") == null || response.get("data").isNull()) {
+            return new CancelChargeBillResult(chargeBillId, "UNKNOWN", false);
+        }
+        return objectMapper.convertValue(response.get("data"), CancelChargeBillResult.class);
+    }
+}

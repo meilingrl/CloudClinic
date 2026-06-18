@@ -1,6 +1,9 @@
 package com.neusoft.cloudclinic.prescription.application;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.domain.InboxEvent;
 import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
@@ -16,6 +19,7 @@ import com.neusoft.cloudclinic.prescription.domain.PrescriptionRefundStatus;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionStatus;
 import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
 import com.neusoft.cloudclinic.prescription.dto.ApplyRefundTerminalEventRequest;
+import com.neusoft.cloudclinic.prescription.dto.CancelChargeBillResult;
 import com.neusoft.cloudclinic.prescription.dto.ConfirmPrescriptionRequest;
 import com.neusoft.cloudclinic.prescription.dto.CreateAiReviewRequest;
 import com.neusoft.cloudclinic.prescription.dto.CreatePrescriptionDraftRequest;
@@ -24,6 +28,8 @@ import com.neusoft.cloudclinic.prescription.dto.PrescriptionItemRequest;
 import com.neusoft.cloudclinic.prescription.dto.PrescriptionItemResponse;
 import com.neusoft.cloudclinic.prescription.dto.PrescriptionPaymentResponse;
 import com.neusoft.cloudclinic.prescription.dto.PrescriptionResponse;
+import com.neusoft.cloudclinic.prescription.dto.WithdrawPrescriptionRequest;
+import com.neusoft.cloudclinic.prescription.infrastructure.billing.BillingServiceClient;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionAiReviewRecordRepository;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionItemRepository;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionPaymentReadModelRepository;
@@ -49,19 +55,27 @@ public class PrescriptionApplicationService {
     private final PrescriptionPaymentReadModelRepository paymentReadModelRepository;
     private final InboxEventRepository inboxEventRepository;
     private final PrescriptionOutboxEventPublisher outboxEventPublisher;
+    private final BillingServiceClient billingServiceClient;
+    private final IdempotencyService idempotencyService;
+    private final ObjectMapper objectMapper;
 
     public PrescriptionApplicationService(PrescriptionRepository prescriptionRepository,
             PrescriptionItemRepository itemRepository,
             PrescriptionAiReviewRecordRepository aiReviewRecordRepository,
             PrescriptionPaymentReadModelRepository paymentReadModelRepository,
             InboxEventRepository inboxEventRepository,
-            PrescriptionOutboxEventPublisher outboxEventPublisher) {
+            PrescriptionOutboxEventPublisher outboxEventPublisher,
+            BillingServiceClient billingServiceClient, IdempotencyService idempotencyService,
+            ObjectMapper objectMapper) {
         this.prescriptionRepository = prescriptionRepository;
         this.itemRepository = itemRepository;
         this.aiReviewRecordRepository = aiReviewRecordRepository;
         this.paymentReadModelRepository = paymentReadModelRepository;
         this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.billingServiceClient = billingServiceClient;
+        this.idempotencyService = idempotencyService;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional
@@ -158,15 +172,115 @@ public class PrescriptionApplicationService {
     }
 
     @Transactional
-    public PrescriptionResponse withdraw(Long prescriptionId) {
+    public PrescriptionResponse withdraw(CurrentUserInfo currentUser, Long prescriptionId,
+            WithdrawPrescriptionRequest request, String idempotencyKey, String traceId) {
+        WithdrawPrescriptionRequest safeRequest = request == null ? new WithdrawPrescriptionRequest(null) : request;
+        return idempotencyService.execute(idempotencyKey, "PRESCRIPTION_WITHDRAW",
+                "prescription:" + prescriptionId + ":operator:" + idempotencyPrincipal(currentUser),
+                safeRequest, PrescriptionResponse.class,
+                () -> withdrawPrescription(currentUser, prescriptionId, safeRequest, idempotencyKey, traceId));
+    }
+
+    private PrescriptionResponse withdrawPrescription(CurrentUserInfo currentUser, Long prescriptionId,
+            WithdrawPrescriptionRequest request, String idempotencyKey, String traceId) {
         Prescription prescription = requirePrescription(prescriptionId);
-        requireStatus(prescription, PrescriptionStatus.DRAFT);
+        requireWithdrawAccess(currentUser, prescription);
+        requireWithdrawableUnpaidConfirmed(prescription);
+        PrescriptionPaymentReadModel payment = paymentReadModelRepository.findByPrescriptionId(prescriptionId)
+                .orElseGet(() -> createUnpaidPaymentReadModel(prescriptionId));
+        if (payment.getPaymentStatus() == PrescriptionPaymentStatus.PAID || prescription.getStatus() == PrescriptionStatus.PAID) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "paid prescription must use refund path");
+        }
+        Long chargeBillId = firstNonNull(prescription.getChargeBillId(), payment.getChargeBillId());
+        String reason = trimToNull(request.reason());
+        prescription.setWithdrawReason(reason);
+        if (chargeBillId == null) {
+            markCompensation(prescription, "WAIT_CHARGE_BILL_BEFORE_WITHDRAW", Map.of(
+                    "prescriptionId", prescription.getId(),
+                    "patientId", prescription.getPatientId(),
+                    "withdrawReason", reason == null ? "" : reason,
+                    "idempotencyKey", idempotencyKey == null ? "" : idempotencyKey,
+                    "traceId", traceId == null ? "" : traceId));
+            return toResponse(prescription, items(prescriptionId));
+        }
+        CancelChargeBillResult result;
+        try {
+            result = billingServiceClient.cancelUnpaidChargeBill(chargeBillId, reason, traceId, idempotencyKey);
+        } catch (RuntimeException e) {
+            markCompensation(prescription, "CANCEL_UNPAID_CHARGE_BILL", Map.of(
+                    "prescriptionId", prescription.getId(),
+                    "chargeBillId", chargeBillId,
+                    "withdrawReason", reason == null ? "" : reason,
+                    "idempotencyKey", idempotencyKey == null ? "" : idempotencyKey,
+                    "traceId", traceId == null ? "" : traceId,
+                    "error", e.getClass().getSimpleName()));
+            return toResponse(prescription, items(prescriptionId));
+        }
+        if (!"CANCELLED".equals(result.status())) {
+            markCompensation(prescription, "CANCEL_UNPAID_CHARGE_BILL", Map.of(
+                    "prescriptionId", prescription.getId(),
+                    "chargeBillId", chargeBillId,
+                    "withdrawReason", reason == null ? "" : reason,
+                    "idempotencyKey", idempotencyKey == null ? "" : idempotencyKey,
+                    "traceId", traceId == null ? "" : traceId,
+                    "billStatus", result.status()));
+            return toResponse(prescription, items(prescriptionId));
+        }
+        return completeWithdraw(prescription, payment, chargeBillId, reason, idempotencyKey, traceId,
+                "prescription-api");
+    }
+
+    @Transactional
+    public PrescriptionResponse retryWithdrawCompensation(Long prescriptionId) {
+        Prescription prescription = requirePrescription(prescriptionId);
+        if (prescription.getStatus() == PrescriptionStatus.WITHDRAWN) {
+            clearCompensation(prescription);
+            return toResponse(prescription, items(prescriptionId));
+        }
+        if (!"PENDING".equals(prescription.getCompensationStatus())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "prescription has no pending compensation");
+        }
+        if (!"WAIT_CHARGE_BILL_BEFORE_WITHDRAW".equals(prescription.getCompensationAction())
+                && !"CANCEL_UNPAID_CHARGE_BILL".equals(prescription.getCompensationAction())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "unsupported compensation action");
+        }
+        prescription.setCompensationRetryCount((prescription.getCompensationRetryCount() == null
+                ? 0 : prescription.getCompensationRetryCount()) + 1);
+        PrescriptionPaymentReadModel payment = paymentReadModelRepository.findByPrescriptionId(prescriptionId)
+                .orElseGet(() -> createUnpaidPaymentReadModel(prescriptionId));
+        Long chargeBillId = firstNonNull(prescription.getChargeBillId(), payment.getChargeBillId());
+        if (chargeBillId == null) {
+            prescription.setNextCompensationRetryAt(LocalDateTime.now().plusMinutes(10));
+            return toResponse(prescription, items(prescriptionId));
+        }
+        String reason = trimToNull(prescription.getWithdrawReason());
+        CancelChargeBillResult result = billingServiceClient.cancelUnpaidChargeBill(chargeBillId, reason, null,
+                "prescription-withdraw-retry:" + prescription.getId());
+        if ("CANCELLED".equals(result.status())) {
+            return completeWithdraw(prescription, payment, chargeBillId, reason,
+                    "prescription-withdraw-retry:" + prescription.getId(), null, "prescription-compensation");
+        }
+        prescription.setNextCompensationRetryAt(LocalDateTime.now().plusMinutes(10));
+        return toResponse(prescription, items(prescriptionId));
+    }
+
+    private PrescriptionResponse completeWithdraw(Prescription prescription, PrescriptionPaymentReadModel payment,
+            Long chargeBillId, String reason, String sourceCommandId, String traceId, String operatorSource) {
+        if (prescription.getStatus() == PrescriptionStatus.WITHDRAWN) {
+            return toResponse(prescription, items(prescription.getId()));
+        }
+        requireWithdrawableUnpaidConfirmed(prescription);
         prescription.setStatus(PrescriptionStatus.WITHDRAWN);
         prescription.setWithdrawnAt(LocalDateTime.now());
-        aiReviewRecordRepository.findByPrescriptionIdOrderByReviewedAtDesc(prescriptionId).stream()
+        prescription.setWithdrawReason(reason);
+        prescription.setChargeBillId(chargeBillId);
+        payment.setChargeBillId(chargeBillId);
+        aiReviewRecordRepository.findByPrescriptionIdOrderByReviewedAtDesc(prescription.getId()).stream()
                 .filter(record -> record.getReviewStatus() == PrescriptionAiReviewStatus.READY_FOR_CONFIRM)
                 .forEach(record -> record.setReviewStatus(PrescriptionAiReviewStatus.SUPERSEDED));
-        return toResponse(prescription, items(prescriptionId));
+        publishPrescriptionWithdrawn(prescription, payment, reason, sourceCommandId, traceId, operatorSource);
+        clearCompensation(prescription);
+        return toResponse(prescription, items(prescription.getId()));
     }
 
     @Transactional
@@ -295,6 +409,60 @@ public class PrescriptionApplicationService {
         }
     }
 
+    private void requireWithdrawableUnpaidConfirmed(Prescription prescription) {
+        if (prescription.getStatus() != PrescriptionStatus.CONFIRMED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only confirmed unpaid prescriptions can be withdrawn");
+        }
+    }
+
+    private void requireWithdrawAccess(CurrentUserInfo currentUser, Prescription prescription) {
+        if (currentUser == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        if ("ADMIN".equals(currentUser.getActiveRole())) {
+            return;
+        }
+        if ("DOCTOR".equals(currentUser.getActiveRole()) && currentUser.getStaffId() != null
+                && currentUser.getStaffId().equals(prescription.getDoctorStaffId())) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+
+    private String idempotencyPrincipal(CurrentUserInfo currentUser) {
+        if (currentUser == null) {
+            return "anonymous";
+        }
+        return currentUser.getActiveRole() + ":" + currentUser.getAccountId() + ":" + currentUser.getPatientId()
+                + ":" + currentUser.getStaffId() + ":" + currentUser.getProfileId() + ":"
+                + currentUser.getDepartmentId();
+    }
+
+    private Long firstNonNull(Long first, Long second) {
+        return first == null ? second : first;
+    }
+
+    private void markCompensation(Prescription prescription, String action, Map<String, Object> context) {
+        prescription.setCompensationStatus("PENDING");
+        prescription.setCompensationAction(action);
+        try {
+            prescription.setCompensationContext(objectMapper.writeValueAsString(context));
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "failed to serialize compensation context");
+        }
+        prescription.setNextCompensationRetryAt(LocalDateTime.now().plusMinutes(10));
+        if (prescription.getCompensationRetryCount() == null) {
+            prescription.setCompensationRetryCount(0);
+        }
+    }
+
+    private void clearCompensation(Prescription prescription) {
+        prescription.setCompensationStatus(null);
+        prescription.setCompensationAction(null);
+        prescription.setCompensationContext(null);
+        prescription.setNextCompensationRetryAt(null);
+    }
+
     private BusinessException aiReviewRequired(String detail) {
         return new BusinessException(ErrorCode.STATE_CONFLICT, "AI_REVIEW_REQUIRED: " + detail);
     }
@@ -385,6 +553,20 @@ public class PrescriptionApplicationService {
                 prescription.getVersion(), "prescription.paid.v1", payload);
     }
 
+    private void publishPrescriptionWithdrawn(Prescription prescription, PrescriptionPaymentReadModel payment,
+            String reason, String sourceCommandId, String traceId, String operatorSource) {
+        Map<String, Object> payload = prescriptionPayload(prescription, items(prescription.getId()));
+        payload.put("chargeBillId", payment.getChargeBillId());
+        payload.put("withdrawReason", reason);
+        payload.put("operatorSource", operatorSource);
+        payload.put("sourceService", "prescription-service");
+        payload.put("sourceCommandId", sourceCommandId);
+        payload.put("traceId", traceId);
+        payload.put("billingBusinessType", BUSINESS_TYPE);
+        outboxEventPublisher.publish("PrescriptionWithdrawnEvent", "Prescription", prescription.getId(),
+                prescription.getVersion(), "prescription.withdrawn.v1", payload);
+    }
+
     private void publishPrescriptionRefundCompleted(Prescription prescription, PrescriptionPaymentReadModel payment,
             ApplyRefundTerminalEventRequest request) {
         Map<String, Object> payload = prescriptionPayload(prescription, items(prescription.getId()));
@@ -425,6 +607,7 @@ public class PrescriptionApplicationService {
         payload.put("confirmedAiReviewId", prescription.getConfirmedAiReviewId());
         payload.put("manualOverrideReason", prescription.getManualOverrideReason());
         payload.put("approvalReference", prescription.getApprovalReference());
+        payload.put("chargeBillId", prescription.getChargeBillId());
         payload.put("items", items.stream().map(this::toItemResponse).toList());
         return payload;
     }
@@ -439,7 +622,10 @@ public class PrescriptionApplicationService {
                 prescription.getDepartmentId(), prescription.getDiagnosisSummary(), prescription.getTemplateId(),
                 prescription.getTotalAmount(), prescription.getConfirmedAiReviewId(),
                 prescription.getManualOverrideReason(), prescription.getApprovalReference(),
-                prescription.getChargeBillId(), prescription.getConfirmedAt(), prescription.getWithdrawnAt(),
+                prescription.getChargeBillId(), prescription.getWithdrawReason(), prescription.getCompensationStatus(),
+                prescription.getCompensationAction(), prescription.getCompensationContext(),
+                prescription.getCompensationRetryCount(), prescription.getNextCompensationRetryAt(),
+                prescription.getConfirmedAt(), prescription.getWithdrawnAt(),
                 prescription.getPaidAt(), prescription.getVersion(), items.stream().map(this::toItemResponse).toList(),
                 payment);
     }

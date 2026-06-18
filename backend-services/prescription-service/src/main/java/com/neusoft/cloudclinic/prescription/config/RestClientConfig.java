@@ -13,4 +13,10 @@ public class RestClientConfig {
     public RestClient pharmacyRestClient(PharmacyClientProperties properties) {
         return RestClient.builder().baseUrl(properties.getBaseUrl()).build();
     }
+
+    @Bean
+    @Qualifier("billingRestClient")
+    public RestClient billingRestClient(BillingClientProperties properties) {
+        return RestClient.builder().baseUrl(properties.getBaseUrl()).build();
+    }
 }

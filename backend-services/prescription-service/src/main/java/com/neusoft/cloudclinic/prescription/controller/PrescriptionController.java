@@ -9,12 +9,15 @@ import com.neusoft.cloudclinic.prescription.dto.CreateAiReviewRequest;
 import com.neusoft.cloudclinic.prescription.dto.CreatePrescriptionDraftRequest;
 import com.neusoft.cloudclinic.prescription.dto.PrescriptionAiReviewResponse;
 import com.neusoft.cloudclinic.prescription.dto.PrescriptionResponse;
+import com.neusoft.cloudclinic.prescription.dto.WithdrawPrescriptionRequest;
 import jakarta.validation.Valid;
 import java.util.List;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -59,7 +62,12 @@ public class PrescriptionController {
     }
 
     @PostMapping("/api/prescriptions/{prescriptionId}/withdraw")
-    public Result<PrescriptionResponse> withdraw(@PathVariable Long prescriptionId) {
-        return Result.success(prescriptionApplicationService.withdraw(prescriptionId));
+    public Result<PrescriptionResponse> withdraw(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long prescriptionId,
+            @RequestBody(required = false) WithdrawPrescriptionRequest request,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @RequestHeader(value = "X-Trace-Id", required = false) String traceId) {
+        return Result.success(prescriptionApplicationService.withdraw(currentUser, prescriptionId, request,
+                idempotencyKey, traceId));
     }
 }

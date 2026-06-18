@@ -10,6 +10,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
@@ -21,10 +23,13 @@ import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentReadModel;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentStatus;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionStatus;
 import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.prescription.dto.CancelChargeBillResult;
 import com.neusoft.cloudclinic.prescription.dto.ConfirmPrescriptionRequest;
 import com.neusoft.cloudclinic.prescription.dto.CreateAiReviewRequest;
 import com.neusoft.cloudclinic.prescription.dto.CreatePrescriptionDraftRequest;
 import com.neusoft.cloudclinic.prescription.dto.PrescriptionItemRequest;
+import com.neusoft.cloudclinic.prescription.dto.WithdrawPrescriptionRequest;
+import com.neusoft.cloudclinic.prescription.infrastructure.billing.BillingServiceClient;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionAiReviewRecordRepository;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionItemRepository;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionPaymentReadModelRepository;
@@ -35,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -47,9 +54,19 @@ class PrescriptionApplicationServiceTest {
     private final PrescriptionPaymentReadModelRepository paymentReadModelRepository = mock(PrescriptionPaymentReadModelRepository.class);
     private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final PrescriptionOutboxEventPublisher outboxEventPublisher = mock(PrescriptionOutboxEventPublisher.class);
+    private final BillingServiceClient billingServiceClient = mock(BillingServiceClient.class);
+    private final IdempotencyService idempotencyService = mock(IdempotencyService.class);
     private final PrescriptionApplicationService service = new PrescriptionApplicationService(
             prescriptionRepository, itemRepository, aiReviewRecordRepository, paymentReadModelRepository,
-            inboxEventRepository, outboxEventPublisher);
+            inboxEventRepository, outboxEventPublisher, billingServiceClient, idempotencyService, new ObjectMapper());
+
+    @BeforeEach
+    void executeIdempotentSuppliers() {
+        when(idempotencyService.execute(any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Supplier<?> supplier = invocation.getArgument(5);
+            return supplier.get();
+        });
+    }
 
     @Test
     void createDraftPersistsItemsAndTotals() {
@@ -183,11 +200,121 @@ class PrescriptionApplicationServiceTest {
     }
 
     @Test
-    void withdrawRejectsConfirmedPrescription() {
-        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.CONFIRMED);
+    void withdrawRejectsDraftAndPaidPrescription() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.DRAFT);
         when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
 
-        assertThatThrownBy(() -> service.withdraw(101L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.withdraw(doctorUser(), 101L,
+                new WithdrawPrescriptionRequest("误开"), "wd-key-1", "trace-withdraw"))
+                .isInstanceOf(BusinessException.class);
+
+        prescription.setStatus(PrescriptionStatus.PAID);
+        assertThatThrownBy(() -> service.withdraw(doctorUser(), 101L,
+                new WithdrawPrescriptionRequest("误开"), "wd-key-2", "trace-withdraw"))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void withdrawConfirmedUnpaidCancelsBillingThenPublishesWithdrawnEvent() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.CONFIRMED);
+        prescription.setDoctorStaffId(301L);
+        prescription.setChargeBillId(71001L);
+        PrescriptionPaymentReadModel payment = unpaidPayment(101L, 71001L);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.of(payment));
+        when(itemRepository.findByPrescriptionIdOrderByIdAsc(101L)).thenReturn(List.of(item(1L, 101L)));
+        when(billingServiceClient.cancelUnpaidChargeBill(71001L, "患者暂不取药",
+                "trace-withdraw", "wd-key-ok"))
+                .thenReturn(new CancelChargeBillResult(71001L, "CANCELLED", true));
+
+        var response = service.withdraw(doctorUser(), 101L, new WithdrawPrescriptionRequest("患者暂不取药"),
+                "wd-key-ok", "trace-withdraw");
+
+        assertThat(response.status()).isEqualTo(PrescriptionStatus.WITHDRAWN);
+        assertThat(prescription.getStatus()).isEqualTo(PrescriptionStatus.WITHDRAWN);
+        assertThat(prescription.getWithdrawReason()).isEqualTo("患者暂不取药");
+        assertThat(prescription.getCompensationStatus()).isNull();
+        ArgumentCaptor<Map<String, Object>> payloadCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(outboxEventPublisher).publish(eq("PrescriptionWithdrawnEvent"), eq("Prescription"), eq(101L),
+                eq(1L), eq("prescription.withdrawn.v1"), payloadCaptor.capture());
+        assertThat(payloadCaptor.getValue())
+                .containsEntry("prescriptionId", 101L)
+                .containsEntry("patientId", 1001L)
+                .containsEntry("visitCaseId", 80001L)
+                .containsEntry("doctorStaffId", 301L)
+                .containsEntry("chargeBillId", 71001L)
+                .containsEntry("withdrawReason", "患者暂不取药")
+                .containsEntry("sourceCommandId", "wd-key-ok")
+                .containsEntry("traceId", "trace-withdraw");
+    }
+
+    @Test
+    void withdrawBillingCancelFailureKeepsStateAndRecordsCompensation() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.CONFIRMED);
+        prescription.setDoctorStaffId(301L);
+        prescription.setChargeBillId(71001L);
+        PrescriptionPaymentReadModel payment = unpaidPayment(101L, 71001L);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.of(payment));
+        when(itemRepository.findByPrescriptionIdOrderByIdAsc(101L)).thenReturn(List.of(item(1L, 101L)));
+        when(billingServiceClient.cancelUnpaidChargeBill(71001L, "取消失败",
+                "trace-withdraw", "wd-key-fail"))
+                .thenReturn(new CancelChargeBillResult(71001L, "UNKNOWN", false));
+
+        var response = service.withdraw(doctorUser(), 101L, new WithdrawPrescriptionRequest("取消失败"),
+                "wd-key-fail", "trace-withdraw");
+
+        assertThat(response.status()).isEqualTo(PrescriptionStatus.CONFIRMED);
+        assertThat(prescription.getStatus()).isEqualTo(PrescriptionStatus.CONFIRMED);
+        assertThat(prescription.getCompensationStatus()).isEqualTo("PENDING");
+        assertThat(prescription.getCompensationAction()).isEqualTo("CANCEL_UNPAID_CHARGE_BILL");
+        assertThat(prescription.getCompensationContext()).contains("\"chargeBillId\":71001");
+        verify(outboxEventPublisher, never()).publish(eq("PrescriptionWithdrawnEvent"), any(), any(), any(), any(), anyMap());
+    }
+
+    @Test
+    void withdrawWithoutChargeBillRecordsWaitCompensation() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.CONFIRMED);
+        prescription.setDoctorStaffId(301L);
+        PrescriptionPaymentReadModel payment = unpaidPayment(101L, null);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.of(payment));
+        when(itemRepository.findByPrescriptionIdOrderByIdAsc(101L)).thenReturn(List.of(item(1L, 101L)));
+
+        var response = service.withdraw(doctorUser(), 101L, new WithdrawPrescriptionRequest("待建单撤回"),
+                "wd-key-wait", "trace-withdraw");
+
+        assertThat(response.status()).isEqualTo(PrescriptionStatus.CONFIRMED);
+        assertThat(prescription.getCompensationStatus()).isEqualTo("PENDING");
+        assertThat(prescription.getCompensationAction()).isEqualTo("WAIT_CHARGE_BILL_BEFORE_WITHDRAW");
+        verify(billingServiceClient, never()).cancelUnpaidChargeBill(any(), any(), any(), any());
+        verify(outboxEventPublisher, never()).publish(eq("PrescriptionWithdrawnEvent"), any(), any(), any(), any(), anyMap());
+    }
+
+    @Test
+    void retryWithdrawCompensationCancelsBillAndPublishesOnce() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.CONFIRMED);
+        prescription.setDoctorStaffId(301L);
+        prescription.setChargeBillId(71001L);
+        prescription.setWithdrawReason("重试撤回");
+        prescription.setCompensationStatus("PENDING");
+        prescription.setCompensationAction("CANCEL_UNPAID_CHARGE_BILL");
+        PrescriptionPaymentReadModel payment = unpaidPayment(101L, 71001L);
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.of(payment));
+        when(itemRepository.findByPrescriptionIdOrderByIdAsc(101L)).thenReturn(List.of(item(1L, 101L)));
+        when(billingServiceClient.cancelUnpaidChargeBill(71001L, "重试撤回", null,
+                "prescription-withdraw-retry:101"))
+                .thenReturn(new CancelChargeBillResult(71001L, "CANCELLED", true));
+
+        var response = service.retryWithdrawCompensation(101L);
+        var duplicate = service.retryWithdrawCompensation(101L);
+
+        assertThat(response.status()).isEqualTo(PrescriptionStatus.WITHDRAWN);
+        assertThat(duplicate.status()).isEqualTo(PrescriptionStatus.WITHDRAWN);
+        assertThat(prescription.getCompensationStatus()).isNull();
+        verify(outboxEventPublisher).publish(eq("PrescriptionWithdrawnEvent"), eq("Prescription"), eq(101L),
+                eq(1L), eq("prescription.withdrawn.v1"), anyMap());
     }
 
     @Test
@@ -266,8 +393,22 @@ class PrescriptionApplicationServiceTest {
         return item;
     }
 
+    private PrescriptionPaymentReadModel unpaidPayment(Long prescriptionId, Long chargeBillId) {
+        PrescriptionPaymentReadModel payment = new PrescriptionPaymentReadModel();
+        ReflectionTestUtils.setField(payment, "id", 301L);
+        payment.setPrescriptionId(prescriptionId);
+        payment.setChargeBillId(chargeBillId);
+        payment.setPaymentStatus(PrescriptionPaymentStatus.UNPAID);
+        return payment;
+    }
+
     private CurrentUserInfo staffUser() {
         return new CurrentUserInfo(2L, "PRESCRIPTION", Set.of("PRESCRIPTION"), null,
+                301L, 12L, 21L, "default", 1L, 1L);
+    }
+
+    private CurrentUserInfo doctorUser() {
+        return new CurrentUserInfo(2L, "DOCTOR", Set.of("DOCTOR"), null,
                 301L, 12L, 21L, "default", 1L, 1L);
     }
 }

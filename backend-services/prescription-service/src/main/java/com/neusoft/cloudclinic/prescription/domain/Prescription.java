@@ -49,6 +49,18 @@ public class Prescription extends BaseEntity {
     private LocalDateTime withdrawnAt;
     @Column(name = "paid_at")
     private LocalDateTime paidAt;
+    @Column(name = "withdraw_reason", length = 512)
+    private String withdrawReason;
+    @Column(name = "compensation_status", length = 32)
+    private String compensationStatus;
+    @Column(name = "compensation_action", length = 64)
+    private String compensationAction;
+    @Column(name = "compensation_context", columnDefinition = "TEXT")
+    private String compensationContext;
+    @Column(name = "compensation_retry_count")
+    private Integer compensationRetryCount;
+    @Column(name = "next_compensation_retry_at")
+    private LocalDateTime nextCompensationRetryAt;
 
     public String getPrescriptionNo() { return prescriptionNo; }
     public void setPrescriptionNo(String prescriptionNo) { this.prescriptionNo = prescriptionNo; }
@@ -86,4 +98,16 @@ public class Prescription extends BaseEntity {
     public void setWithdrawnAt(LocalDateTime withdrawnAt) { this.withdrawnAt = withdrawnAt; }
     public LocalDateTime getPaidAt() { return paidAt; }
     public void setPaidAt(LocalDateTime paidAt) { this.paidAt = paidAt; }
+    public String getWithdrawReason() { return withdrawReason; }
+    public void setWithdrawReason(String withdrawReason) { this.withdrawReason = withdrawReason; }
+    public String getCompensationStatus() { return compensationStatus; }
+    public void setCompensationStatus(String compensationStatus) { this.compensationStatus = compensationStatus; }
+    public String getCompensationAction() { return compensationAction; }
+    public void setCompensationAction(String compensationAction) { this.compensationAction = compensationAction; }
+    public String getCompensationContext() { return compensationContext; }
+    public void setCompensationContext(String compensationContext) { this.compensationContext = compensationContext; }
+    public Integer getCompensationRetryCount() { return compensationRetryCount; }
+    public void setCompensationRetryCount(Integer compensationRetryCount) { this.compensationRetryCount = compensationRetryCount; }
+    public LocalDateTime getNextCompensationRetryAt() { return nextCompensationRetryAt; }
+    public void setNextCompensationRetryAt(LocalDateTime nextCompensationRetryAt) { this.nextCompensationRetryAt = nextCompensationRetryAt; }
 }
