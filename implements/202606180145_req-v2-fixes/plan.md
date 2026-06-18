@@ -110,3 +110,9 @@
 ## R12 PASSED 前端默认真实后端失败不静默 mock，并统一网关连接边界
 结果：v11 已将前端 API 默认 base URL 指向 api-gateway，只有显式 `VITE_ENABLE_MOCKS=true` 时才允许 5xx/网络失败 fallback 到演示数据；默认 live 场景下登录、工作台、通知和 AI stream 请求失败会直接暴露错误。通知补拉和已读请求改为后端真实契约：`afterCursor`、`notificationIds` 和 `CursorPullResponse`；通知 WebSocket 由 `VITE_API_BASE_URL` 推导网关 `ws/wss` 地址，不再依赖静态站点 host。AI SSE 使用后端返回的完整 `sseUrl`，处理 `chunk`、`final`、`complete`、`error/cancelled` 状态，并在连接中断时通过 stream status 补拉最终结果。工作台动作完成后重新查询后端列表，不再把本地行状态改成动作名作为业务事实。
 测试：Runner 执行 `cd /root/work/frontend && npm run build` 通过；随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；最后再次执行 `cd /root/work/frontend && npm run build` 通过。
+
+---
+
+## R13 PASSED 通知投递来源契约和 AI 高风险可信来源限制
+结果：v12 已扩展 notification-service 的 `NotificationRequestedEventRequest` 和 `notification_record` 结构，新增 `sourceEventType`、`sourceActionId`、`notificationType` 与 Flyway v1.2.0 迁移。服务层将来源校验从 `sourceEventId/sourceCommandId` 二选一升级为事件来源组和动作来源组互斥：事件来源必须提供 `sourceEventId/sourceEventType/sourceService`，动作来源只能在 `sourceCommandId` 和 `sourceActionId` 中提供一个。新增通知类型规范化，未显式传入时回落到 `businessType` 或 `GENERAL`；`AI_HIGH_RISK` 通知只允许来自 `ai-service` 的 `AiHighRiskDetectedEvent`，拒绝其他服务或动作来源伪造。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl notification-service -am test` 通过 notification-service 30 个用例，失败 0 个；新增应用服务测试覆盖事件来源组不完整、事件/动作组同时出现、动作来源双 ID、AI 高风险非可信来源拒绝和可信 AI 事件创建。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。

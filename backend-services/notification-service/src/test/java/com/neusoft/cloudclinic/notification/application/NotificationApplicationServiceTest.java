@@ -55,6 +55,9 @@ class NotificationApplicationServiceTest {
         assertThat(result.created()).isTrue();
         assertThat(result.topics()).containsExactly("user:7", "role:DOCTOR", "department:3");
         assertThat(result.deliveredSessions()).isEqualTo(2);
+        verify(recordRepository).save(org.mockito.ArgumentMatchers.argThat(record ->
+                "PaymentSucceededEvent".equals(record.getSourceEventType())
+                        && "PAYMENT".equals(record.getNotificationType())));
         verify(sessionRegistry).push(eq(result.topics()), any());
         verify(deliveryRepository, times(3)).save(any(NotificationDelivery.class));
     }
@@ -73,11 +76,67 @@ class NotificationApplicationServiceTest {
 
     @Test
     void handleNotificationRequestedRequiresExactlyOneSource() {
-        var bad = new NotificationRequestedEventRequest("event-1", "command-1", "billing-service",
-                7L, null, null, null, "title", "content", "INFO", null, null, null);
+        var bad = new NotificationRequestedEventRequest("event-1", "PaymentSucceededEvent",
+                "command-1", null, "billing-service", null, 7L, null, null, null,
+                "title", "content", "INFO", null, null, null);
 
         assertThatThrownBy(() -> service.handleNotificationRequested(bad))
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+    }
+
+    @Test
+    void handleNotificationRequestedRequiresCompleteEventSourceGroup() {
+        var bad = new NotificationRequestedEventRequest("event-1", null, null, null,
+                "billing-service", null, 7L, null, null, null,
+                "title", "content", "INFO", null, null, null);
+
+        assertThatThrownBy(() -> service.handleNotificationRequested(bad))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+    }
+
+    @Test
+    void handleNotificationRequestedRejectsActionSourceWithBothCommandAndActionId() {
+        var bad = new NotificationRequestedEventRequest(null, null, "command-1", "manual-close-1",
+                "billing-service", null, 7L, null, null, null,
+                "title", "content", "INFO", null, null, null);
+
+        assertThatThrownBy(() -> service.handleNotificationRequested(bad))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+    }
+
+    @Test
+    void handleNotificationRequestedRejectsAiHighRiskFromUntrustedSource() {
+        var bad = new NotificationRequestedEventRequest("event-1", "ManualNotificationRequestedEvent",
+                null, null, "billing-service", "AI_HIGH_RISK", 7L, null, null, null,
+                "AI 高风险", "高风险处方", "CRITICAL", "AI", "risk-1", null);
+
+        assertThatThrownBy(() -> service.handleNotificationRequested(bad))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    }
+
+    @Test
+    void handleNotificationRequestedAllowsAiHighRiskFromTrustedAiEvent() {
+        when(recordRepository.findByDeduplicationKey("event:ai-risk-1")).thenReturn(Optional.empty());
+        when(recordRepository.save(any(NotificationRecord.class))).thenAnswer(invocation -> {
+            NotificationRecord record = invocation.getArgument(0);
+            ReflectionTestUtils.setField(record, "id", 99L);
+            return record;
+        });
+        var request = new NotificationRequestedEventRequest("ai-risk-1", "AiHighRiskDetectedEvent",
+                null, null, "ai-service", "AI_HIGH_RISK", 7L, null, null, null,
+                "AI 高风险", "处方存在高风险", "CRITICAL", "AI", "risk-1", null);
+
+        var result = service.handleNotificationRequested(request);
+
+        assertThat(result.notificationId()).isEqualTo(99L);
+        verify(recordRepository).save(org.mockito.ArgumentMatchers.argThat(record ->
+                "AI_HIGH_RISK".equals(record.getNotificationType())
+                        && "AiHighRiskDetectedEvent".equals(record.getSourceEventType())
+                        && "ai-service".equals(record.getSourceService())));
     }
 
     @Test
@@ -127,9 +186,9 @@ class NotificationApplicationServiceTest {
     }
 
     private NotificationRequestedEventRequest request() {
-        return new NotificationRequestedEventRequest("event-1", null, "billing-service",
-                7L, "DOCTOR", 3L, null, "支付成功", "患者完成模拟支付", "INFO",
-                "PAYMENT", "99", null);
+        return new NotificationRequestedEventRequest("event-1", "PaymentSucceededEvent", null, null,
+                "billing-service", null, 7L, "DOCTOR", 3L, null, "支付成功",
+                "患者完成模拟支付", "INFO", "PAYMENT", "99", null);
     }
 
     private CurrentUserInfo currentUser(Long accountId) {

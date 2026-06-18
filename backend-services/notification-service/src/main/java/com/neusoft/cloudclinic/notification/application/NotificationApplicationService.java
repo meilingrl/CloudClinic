@@ -50,7 +50,7 @@ public class NotificationApplicationService {
 
     @Transactional
     public NotificationPublishResult handleNotificationRequested(NotificationRequestedEventRequest request) {
-        validateSourceXor(request);
+        validateSourceContract(request);
         List<String> topics = resolveTopics(request);
         String deduplicationKey = resolveDeduplicationKey(request);
         return recordRepository.findByDeduplicationKey(deduplicationKey)
@@ -127,8 +127,11 @@ public class NotificationApplicationService {
         NotificationRecord record = new NotificationRecord();
         record.setDeduplicationKey(deduplicationKey);
         record.setSourceEventId(blankToNull(request.sourceEventId()));
+        record.setSourceEventType(blankToNull(request.sourceEventType()));
         record.setSourceCommandId(blankToNull(request.sourceCommandId()));
+        record.setSourceActionId(blankToNull(request.sourceActionId()));
         record.setSourceService(request.sourceService());
+        record.setNotificationType(resolveNotificationType(request));
         record.setRecipientAccountId(request.recipientAccountId());
         record.setRecipientRole(blankToNull(request.recipientRole()));
         record.setRecipientDepartmentId(request.recipientDepartmentId());
@@ -177,12 +180,38 @@ public class NotificationApplicationService {
         return List.copyOf(topics);
     }
 
-    private void validateSourceXor(NotificationRequestedEventRequest request) {
-        boolean hasEvent = request.sourceEventId() != null && !request.sourceEventId().isBlank();
-        boolean hasCommand = request.sourceCommandId() != null && !request.sourceCommandId().isBlank();
-        if (hasEvent == hasCommand) {
+    private void validateSourceContract(NotificationRequestedEventRequest request) {
+        boolean hasEventId = hasText(request.sourceEventId());
+        boolean hasEventType = hasText(request.sourceEventType());
+        boolean hasCommand = hasText(request.sourceCommandId());
+        boolean hasAction = hasText(request.sourceActionId());
+        boolean hasEventGroup = hasEventId || hasEventType;
+        boolean hasActionGroup = hasCommand || hasAction;
+        if (hasEventGroup == hasActionGroup) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "exactly one of sourceEventId or sourceCommandId is required");
+                    "exactly one source group is required");
+        }
+        if (hasEventGroup && (!hasEventId || !hasEventType)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "sourceEventId, sourceEventType and sourceService are required for event source");
+        }
+        if (hasActionGroup && hasCommand == hasAction) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "exactly one of sourceCommandId or sourceActionId is required for action source");
+        }
+        validateTrustedSource(request);
+    }
+
+    private void validateTrustedSource(NotificationRequestedEventRequest request) {
+        String notificationType = resolveNotificationType(request);
+        if ("AI_HIGH_RISK".equals(notificationType)
+                && (!"ai-service".equals(normalizeText(request.sourceService()))
+                || !"AiHighRiskDetectedEvent".equals(normalizeText(request.sourceEventType()))
+                || !hasText(request.sourceEventId())
+                || hasText(request.sourceCommandId())
+                || hasText(request.sourceActionId()))) {
+            throw new BusinessException(ErrorCode.FORBIDDEN,
+                    "AI_HIGH_RISK notifications must come from ai-service AiHighRiskDetectedEvent");
         }
     }
 
@@ -192,7 +221,26 @@ public class NotificationApplicationService {
         }
         return request.sourceEventId() != null && !request.sourceEventId().isBlank()
                 ? "event:" + request.sourceEventId().trim()
-                : "command:" + request.sourceCommandId().trim();
+                : actionSourcePrefix(request) + actionSourceId(request);
+    }
+
+    private String actionSourcePrefix(NotificationRequestedEventRequest request) {
+        return hasText(request.sourceCommandId()) ? "command:" : "action:";
+    }
+
+    private String actionSourceId(NotificationRequestedEventRequest request) {
+        return hasText(request.sourceCommandId())
+                ? request.sourceCommandId().trim()
+                : request.sourceActionId().trim();
+    }
+
+    private String resolveNotificationType(NotificationRequestedEventRequest request) {
+        String explicit = normalizeText(request.notificationType());
+        if (explicit != null) {
+            return explicit.toUpperCase(Locale.ROOT);
+        }
+        String businessType = normalizeText(request.businessType());
+        return businessType == null ? "GENERAL" : businessType.toUpperCase(Locale.ROOT);
     }
 
     private void upsertCursor(Long accountId, Long maxSeen) {
@@ -229,5 +277,13 @@ public class NotificationApplicationService {
 
     private String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private String normalizeText(String value) {
+        return hasText(value) ? value.trim() : null;
     }
 }

@@ -23,11 +23,20 @@ public class NotificationRecord extends BaseEntity {
     @Column(name = "source_event_id", length = 64)
     private String sourceEventId;
 
+    @Column(name = "source_event_type", length = 128)
+    private String sourceEventType;
+
     @Column(name = "source_command_id", length = 64)
     private String sourceCommandId;
 
+    @Column(name = "source_action_id", length = 128)
+    private String sourceActionId;
+
     @Column(name = "source_service", nullable = false, length = 64)
     private String sourceService;
+
+    @Column(name = "notification_type", nullable = false, length = 64)
+    private String notificationType;
 
     @Column(name = "recipient_account_id")
     private Long recipientAccountId;
@@ -83,6 +92,14 @@ public class NotificationRecord extends BaseEntity {
         this.sourceEventId = sourceEventId;
     }
 
+    public String getSourceEventType() {
+        return sourceEventType;
+    }
+
+    public void setSourceEventType(String sourceEventType) {
+        this.sourceEventType = sourceEventType;
+    }
+
     public String getSourceCommandId() {
         return sourceCommandId;
     }
@@ -91,12 +108,28 @@ public class NotificationRecord extends BaseEntity {
         this.sourceCommandId = sourceCommandId;
     }
 
+    public String getSourceActionId() {
+        return sourceActionId;
+    }
+
+    public void setSourceActionId(String sourceActionId) {
+        this.sourceActionId = sourceActionId;
+    }
+
     public String getSourceService() {
         return sourceService;
     }
 
     public void setSourceService(String sourceService) {
         this.sourceService = sourceService;
+    }
+
+    public String getNotificationType() {
+        return notificationType;
+    }
+
+    public void setNotificationType(String notificationType) {
+        this.notificationType = notificationType;
     }
 
     public Long getRecipientAccountId() {

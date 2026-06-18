@@ -5,8 +5,11 @@ import jakarta.validation.constraints.Size;
 
 public record NotificationRequestedEventRequest(
         @Size(max = 64) String sourceEventId,
+        @Size(max = 128) String sourceEventType,
         @Size(max = 64) String sourceCommandId,
+        @Size(max = 128) String sourceActionId,
         @NotBlank @Size(max = 64) String sourceService,
+        @Size(max = 64) String notificationType,
         Long recipientAccountId,
         @Size(max = 64) String recipientRole,
         Long recipientDepartmentId,
