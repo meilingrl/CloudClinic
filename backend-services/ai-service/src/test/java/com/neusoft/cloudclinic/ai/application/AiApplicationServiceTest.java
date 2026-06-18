@@ -3,7 +3,10 @@ package com.neusoft.cloudclinic.ai.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,11 +43,13 @@ class AiApplicationServiceTest {
     private final AiStreamSessionRepository streamSessionRepository = mock(AiStreamSessionRepository.class);
     private final AiStreamFragmentRepository streamFragmentRepository = mock(AiStreamFragmentRepository.class);
     private final KnowledgeApplicationService knowledgeApplicationService = mock(KnowledgeApplicationService.class);
+    private final AiOutboxEventPublisher outboxEventPublisher = mock(AiOutboxEventPublisher.class);
     private final Map<Long, AiInteractionRecord> records = new HashMap<>();
     private final Map<String, AiStreamSession> sessions = new HashMap<>();
     private final Map<Long, List<AiStreamFragment>> fragments = new HashMap<>();
     private final AiApplicationService service = new AiApplicationService(recordRepository, templateRepository,
-            streamSessionRepository, streamFragmentRepository, knowledgeApplicationService, new ObjectMapper());
+            streamSessionRepository, streamFragmentRepository, knowledgeApplicationService, outboxEventPublisher,
+            new ObjectMapper());
 
     @Test
     void allRequiredScenesCreateRecordAndReturnStableMockContract() {
@@ -108,11 +113,16 @@ class AiApplicationServiceTest {
         var afterFirst = service.appendChunk(created.streamSessionNo(), new AiStreamChunkRequest("主诉：咳嗽。", false));
         assertThat(afterFirst.chunks()).hasSize(1);
 
-        var completed = service.appendChunk(created.streamSessionNo(), new AiStreamChunkRequest("诊断待确认。", true));
+        var completed = service.appendChunk(created.streamSessionNo(), new AiStreamChunkRequest("诊断待确认。", true),
+                "trace-ai-stream-1");
 
         assertThat(completed.status()).isEqualTo(AiStreamStatus.COMPLETED);
         assertThat(completed.finalResult()).isEqualTo("主诉：咳嗽。诊断待确认。");
         assertThat(records.get(completed.aiRecordId()).getStatus()).isEqualTo(AiCallStatus.COMPLETED);
+        verify(outboxEventPublisher).publish(eq("AiStreamCompletedEvent"), eq("AiStreamSession"),
+                eq(completed.streamSessionId()), eq(0L), eq("ai.stream.completed.v1"), eq("VISIT"),
+                eq("9001"), eq("301"), eq("trace-ai-stream-1"),
+                eq("ai-stream-completed:" + completed.streamSessionNo()), anyMap());
     }
 
     private void stubRepositories() {

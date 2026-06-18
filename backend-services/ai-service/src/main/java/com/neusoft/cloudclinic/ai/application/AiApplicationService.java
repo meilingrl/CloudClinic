@@ -46,17 +46,19 @@ public class AiApplicationService {
     private final AiStreamSessionRepository streamSessionRepository;
     private final AiStreamFragmentRepository streamFragmentRepository;
     private final KnowledgeApplicationService knowledgeApplicationService;
+    private final AiOutboxEventPublisher outboxEventPublisher;
     private final ObjectMapper objectMapper;
 
     public AiApplicationService(AiInteractionRecordRepository recordRepository,
             PromptTemplateDefinitionRepository templateRepository, AiStreamSessionRepository streamSessionRepository,
             AiStreamFragmentRepository streamFragmentRepository, KnowledgeApplicationService knowledgeApplicationService,
-            ObjectMapper objectMapper) {
+            AiOutboxEventPublisher outboxEventPublisher, ObjectMapper objectMapper) {
         this.recordRepository = recordRepository;
         this.templateRepository = templateRepository;
         this.streamSessionRepository = streamSessionRepository;
         this.streamFragmentRepository = streamFragmentRepository;
         this.knowledgeApplicationService = knowledgeApplicationService;
+        this.outboxEventPublisher = outboxEventPublisher;
         this.objectMapper = objectMapper;
     }
 
@@ -127,6 +129,11 @@ public class AiApplicationService {
 
     @Transactional
     public AiStreamSessionResponse appendChunk(String sessionNo, AiStreamChunkRequest request) {
+        return appendChunk(sessionNo, request, null);
+    }
+
+    @Transactional
+    public AiStreamSessionResponse appendChunk(String sessionNo, AiStreamChunkRequest request, String traceId) {
         AiStreamSession session = requireSession(sessionNo);
         if (session.getStatus() != AiStreamStatus.OPEN) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT, "stream session is not open");
@@ -152,6 +159,7 @@ public class AiApplicationService {
             Map<String, Object> finalResult = readMap(record.getResultJson());
             finalResult.put("streamFinal", finalText);
             record.setResultJson(write(finalResult));
+            publishAiStreamCompleted(record, session, finalText, finalResult, traceId);
         }
         return toStreamResponse(session);
     }
@@ -247,6 +255,38 @@ public class AiApplicationService {
         return new AiStreamSessionResponse(record.getId(), record.getRecordNo(), session.getId(),
                 session.getSessionNo(), session.getStatus(), sseUrl, session.getStreamAccessToken(),
                 session.getFinalResult(), chunks);
+    }
+
+    private void publishAiStreamCompleted(AiInteractionRecord record, AiStreamSession session, String finalText,
+            Map<String, Object> finalResult, String traceId) {
+        String idempotencyKey = "ai-stream-completed:" + session.getSessionNo();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("aiRecordId", record.getId());
+        payload.put("aiRecordNo", record.getRecordNo());
+        payload.put("streamSessionId", session.getId());
+        payload.put("streamSessionNo", session.getSessionNo());
+        payload.put("scene", record.getScenario().name());
+        payload.put("scenario", record.getScenario().name());
+        payload.put("businessType", record.getBusinessType());
+        payload.put("businessId", record.getBusinessId());
+        payload.put("patientId", record.getPatientId());
+        payload.put("operatorStaffId", record.getOperatorStaffId());
+        payload.put("promptVersion", record.getPromptVersion());
+        payload.put("mode", record.getMode().name());
+        payload.put("status", record.getStatus().name());
+        payload.put("finalText", finalText);
+        payload.put("finalResult", finalResult);
+        payload.put("ragHit", record.isRagHit());
+        payload.put("ragSummary", record.getRagSummary());
+        payload.put("warnings", readList(record.getWarningJson()));
+        payload.put("metadata", readMap(record.getMetadataJson()));
+        payload.put("completedAt", session.getCompletedAt().toString());
+        payload.put("traceId", traceId);
+        payload.put("idempotencyKey", idempotencyKey);
+        outboxEventPublisher.publish("AiStreamCompletedEvent", "AiStreamSession", session.getId(),
+                session.getVersion(), "ai.stream.completed.v1", record.getBusinessType(), record.getBusinessId(),
+                record.getOperatorStaffId() == null ? null : String.valueOf(record.getOperatorStaffId()),
+                traceId, idempotencyKey, payload);
     }
 
     private AiInteractionRecord requireRecord(Long recordId) {

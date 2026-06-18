@@ -122,3 +122,9 @@
 ## R14 PASSED 高风险处方 AI 审核确认人工旁路
 结果：v13 已将 prescription-service 处方确认从“绑定当前版本 READY_FOR_CONFIRM AI 审核记录即可确认”升级为高风险受控确认：`ConfirmPrescriptionRequest` 新增 `manualOverrideReason` 与 `approvalReference`；处方实体和 Flyway v1.2.0 迁移新增人工旁路说明与审批引用审计字段；确认时若 AI 审核风险等级为 `HIGH` 或 `CRITICAL`，服务端要求至少提供非空人工说明或审批引用，否则在任何状态变更、付款读模型创建和 outbox 发布前失败并保持处方 DRAFT 与 AI 审核 READY_FOR_CONFIRM。确认成功后，旁路字段写入处方审计事实、API 响应和 `PrescriptionConfirmedEvent` payload；事件 payload 同时补充 AI review 记录 ID、版本、风险等级和绑定后的审核状态，便于后续验收断言。
 测试：Runner 首次执行 `cd /root/work/backend-services && mvn -pl prescription-service -am test` 时发现 Flyway 迁移中单条 `ALTER TABLE ... ADD COLUMN ..., ADD COLUMN ...` 与 H2 MySQL 模式不兼容；已改为两条兼容迁移语句后复跑通过，prescription-service 15 个用例失败 0 个。新增应用服务测试覆盖低风险无需旁路、高风险缺旁路失败且不发布事件、高风险带人工说明/审批引用成功并写入事件 payload；新增 SpringBootTest 使用真实 H2 + Flyway + JPA repository 验证 v1.2.0 schema 字段可写入并读回。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
+
+---
+
+## R15 PASSED AI 流式完成事件化与病历服务幂等消费
+结果：v14 已在 ai-service final chunk 写入最终流式结果的同一事务内发布 `AiStreamCompletedEvent` 到真实 `outbox_event`，事件 envelope、outbox 字段和 payload 包含 AI 记录、流式会话、场景、业务对象、患者、操作人、最终结果、RAG/降级信息、`X-Trace-Id` 和幂等键。medical-record-service 新增 service-token 保护的内部事件应用入口，消费 `AiStreamCompletedEvent(scene=MEDICAL_RECORD_DRAFT)` 时写入真实 `inbox_event`，校验来源、场景和 VISIT 业务对象，按 `eventId` 幂等创建或更新病历草稿，重复事件只返回既有草稿且不重写内容。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl ai-service,medical-record-service -am test` 通过，新增 SpringBootTest 使用真实 H2 + Flyway + JPA repository 验证 AI final chunk 持久化 `AiStreamCompletedEvent` 到 outbox，以及病历服务写入 draft/inbox 并对重复事件保持幂等。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。

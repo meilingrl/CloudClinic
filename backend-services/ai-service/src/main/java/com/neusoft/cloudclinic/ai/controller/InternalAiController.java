@@ -8,6 +8,7 @@ import com.neusoft.cloudclinic.ai.dto.AiStreamCreateRequest;
 import com.neusoft.cloudclinic.ai.dto.AiStreamSessionResponse;
 import com.neusoft.cloudclinic.ai.security.ServiceTokenGuard;
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -44,8 +45,9 @@ public class InternalAiController {
 
     @PostMapping("/stream-sessions/{sessionNo}/chunks")
     public Result<AiStreamSessionResponse> appendChunk(@RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @PathVariable String sessionNo, @Valid @RequestBody AiStreamChunkRequest request) {
         serviceTokenGuard.requireScope(authorization, "ai.stream.manage");
-        return Result.success(aiApplicationService.appendChunk(sessionNo, request));
+        return Result.success(aiApplicationService.appendChunk(sessionNo, request, traceId));
     }
 }

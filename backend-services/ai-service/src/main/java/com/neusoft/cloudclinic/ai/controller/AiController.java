@@ -8,6 +8,7 @@ import com.neusoft.cloudclinic.ai.dto.AiStreamCreateRequest;
 import com.neusoft.cloudclinic.ai.dto.AiStreamSessionResponse;
 import com.neusoft.cloudclinic.ai.dto.PromptTemplateResponse;
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.http.MediaType;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -51,8 +53,9 @@ public class AiController {
 
     @PostMapping("/stream-sessions/{sessionNo}/chunks")
     public Result<AiStreamSessionResponse> appendChunk(@PathVariable String sessionNo,
+            @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
             @Valid @RequestBody AiStreamChunkRequest request) {
-        return Result.success(aiApplicationService.appendChunk(sessionNo, request));
+        return Result.success(aiApplicationService.appendChunk(sessionNo, request, traceId));
     }
 
     @GetMapping("/stream-sessions/{sessionNo}")

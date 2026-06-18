@@ -2,6 +2,7 @@ package com.neusoft.cloudclinic.medicalrecord.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
 import com.neusoft.cloudclinic.medicalrecord.application.MedicalRecordApplicationService;
+import com.neusoft.cloudclinic.medicalrecord.dto.AiStreamCompletedEventRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ApplyAiFinalRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordDraftResponse;
 import com.neusoft.cloudclinic.medicalrecord.security.ServiceTokenGuard;
@@ -30,5 +31,13 @@ public class InternalMedicalRecordController {
             @Valid @RequestBody ApplyAiFinalRequest request) {
         serviceTokenGuard.requireScope(authorization, "medical-record.draft.ai-final.write");
         return Result.success(medicalRecordApplicationService.applyAiFinal(request));
+    }
+
+    @PostMapping("/ai-stream-completed")
+    public Result<MedicalRecordDraftResponse> applyAiStreamCompleted(
+            @RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody AiStreamCompletedEventRequest request) {
+        serviceTokenGuard.requireScope(authorization, "medical-record.draft.ai-final.write");
+        return Result.success(medicalRecordApplicationService.applyAiStreamCompleted(request));
     }
 }

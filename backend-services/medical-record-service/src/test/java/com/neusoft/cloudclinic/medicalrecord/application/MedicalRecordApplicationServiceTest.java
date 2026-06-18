@@ -10,7 +10,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.domain.InboxEvent;
+import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicalrecord.domain.ArchiveIssueSeverity;
 import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchive;
@@ -19,6 +22,7 @@ import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecord;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraft;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraftStatus;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordStatus;
+import com.neusoft.cloudclinic.medicalrecord.dto.AiStreamCompletedEventRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ApplyAiFinalRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveCaseRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveChecklistRequest;
@@ -29,8 +33,10 @@ import com.neusoft.cloudclinic.medicalrecord.repository.CaseArchiveRepository;
 import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordDraftRepository;
 import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordRepository;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -39,9 +45,11 @@ class MedicalRecordApplicationServiceTest {
     private final MedicalRecordDraftRepository draftRepository = mock(MedicalRecordDraftRepository.class);
     private final MedicalRecordRepository recordRepository = mock(MedicalRecordRepository.class);
     private final CaseArchiveRepository archiveRepository = mock(CaseArchiveRepository.class);
+    private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final MedicalRecordOutboxEventPublisher outboxEventPublisher = mock(MedicalRecordOutboxEventPublisher.class);
     private final MedicalRecordApplicationService service = new MedicalRecordApplicationService(
-            draftRepository, recordRepository, archiveRepository, outboxEventPublisher, new ObjectMapper());
+            draftRepository, recordRepository, archiveRepository, inboxEventRepository, outboxEventPublisher,
+            new ObjectMapper());
 
     @Test
     void generateDraftCreatesOrUpdatesAiMedicalRecordDraft() {
@@ -72,6 +80,53 @@ class MedicalRecordApplicationServiceTest {
         assertThat(response.finalWrittenAt()).isNotNull();
         assertThat(response.diagnosis()).isEqualTo("最终诊断");
         org.mockito.Mockito.verifyNoInteractions(recordRepository);
+    }
+
+    @Test
+    void aiStreamCompletedEventCreatesReadyDraftAndRecordsInboxProcessed() {
+        when(inboxEventRepository.existsByEventId("evt-ai-stream-1")).thenReturn(false);
+        when(draftRepository.findTopByVisitCaseIdOrderByIdDesc(80001L)).thenReturn(Optional.empty());
+        when(draftRepository.save(any(MedicalRecordDraft.class))).thenAnswer(invocation -> {
+            MedicalRecordDraft saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 101L);
+            ReflectionTestUtils.setField(saved, "version", 0L);
+            return saved;
+        });
+
+        var response = service.applyAiStreamCompleted(aiStreamCompletedEvent("evt-ai-stream-1"));
+
+        assertThat(response.status()).isEqualTo(MedicalRecordDraftStatus.READY);
+        assertThat(response.visitCaseId()).isEqualTo(80001L);
+        assertThat(response.patientId()).isEqualTo(1001L);
+        assertThat(response.aiRecordId()).isEqualTo("AIR0001");
+        assertThat(response.aiStreamSessionId()).isEqualTo("AIS0001");
+        assertThat(response.chiefComplaint()).isEqualTo("咳嗽三天");
+        assertThat(response.diagnosis()).isEqualTo("上呼吸道感染");
+        assertThat(response.finalWrittenAt()).isNotNull();
+
+        ArgumentCaptor<InboxEvent> inboxCaptor = ArgumentCaptor.forClass(InboxEvent.class);
+        verify(inboxEventRepository).save(inboxCaptor.capture());
+        assertThat(inboxCaptor.getValue().getEventId()).isEqualTo("evt-ai-stream-1");
+        assertThat(inboxCaptor.getValue().getHandlerName()).isEqualTo("medical-record.ai-stream-completed");
+        assertThat(inboxCaptor.getValue().getSourceService()).isEqualTo("ai-service");
+        assertThat(inboxCaptor.getValue().getStatus()).isEqualTo(InboxStatus.PROCESSED);
+        assertThat(inboxCaptor.getValue().getProcessedAt()).isNotNull();
+    }
+
+    @Test
+    void aiStreamCompletedDuplicateEventReturnsExistingDraftWithoutRewrite() {
+        MedicalRecordDraft draft = draft(101L);
+        draft.setStatus(MedicalRecordDraftStatus.READY);
+        draft.setDiagnosis("上呼吸道感染");
+        when(inboxEventRepository.existsByEventId("evt-ai-stream-1")).thenReturn(true);
+        when(draftRepository.findTopByVisitCaseIdOrderByIdDesc(80001L)).thenReturn(Optional.of(draft));
+
+        var response = service.applyAiStreamCompleted(aiStreamCompletedEvent("evt-ai-stream-1"));
+
+        assertThat(response.id()).isEqualTo(101L);
+        assertThat(response.status()).isEqualTo(MedicalRecordDraftStatus.READY);
+        assertThat(response.diagnosis()).isEqualTo("上呼吸道感染");
+        org.mockito.Mockito.verify(draftRepository, org.mockito.Mockito.never()).save(any());
     }
 
     @Test
@@ -156,6 +211,16 @@ class MedicalRecordApplicationServiceTest {
     private GenerateMedicalRecordRequest generateRequest(boolean degraded) {
         return new GenerateMedicalRecordRequest(80001L, 1001L, 301L, 12L, "ai-1", "stream-1",
                 "visit snapshot", true, degraded, content("上呼吸道感染"));
+    }
+
+    private AiStreamCompletedEventRequest aiStreamCompletedEvent(String eventId) {
+        return new AiStreamCompletedEventRequest(eventId, "AiStreamCompletedEvent", "ai-service", "trace-1",
+                "VISIT", "80001", 0, "ai-stream-completed:AIS0001", "MEDICAL_RECORD_DRAFT",
+                1L, "AIR0001", 2L, "AIS0001", 1001L, 301L,
+                "主诉：咳嗽三天。诊断：上呼吸道感染。",
+                Map.of("chiefComplaint", "咳嗽三天", "presentIllness", "咳嗽伴低热",
+                        "diagnosis", "上呼吸道感染", "treatmentAdvice", "按医嘱治疗"),
+                true, false, Map.of("provider", "ai-service-test-provider"));
     }
 
     private SaveMedicalRecordRequest saveRequest() {

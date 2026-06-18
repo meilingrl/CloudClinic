@@ -4,7 +4,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.domain.InboxEvent;
+import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicalrecord.domain.ArchiveIssue;
 import com.neusoft.cloudclinic.medicalrecord.domain.ArchiveIssueSeverity;
@@ -14,6 +17,7 @@ import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecord;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraft;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraftStatus;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordStatus;
+import com.neusoft.cloudclinic.medicalrecord.dto.AiStreamCompletedEventRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ApplyAiFinalRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveCaseRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveChecklistRequest;
@@ -40,19 +44,24 @@ public class MedicalRecordApplicationService {
 
     private static final TypeReference<List<ArchiveIssueResponse>> ISSUE_LIST_TYPE = new TypeReference<>() {
     };
+    private static final String AI_STREAM_COMPLETED_HANDLER = "medical-record.ai-stream-completed";
+    private static final String MEDICAL_RECORD_DRAFT_SCENE = "MEDICAL_RECORD_DRAFT";
 
     private final MedicalRecordDraftRepository draftRepository;
     private final MedicalRecordRepository recordRepository;
     private final CaseArchiveRepository archiveRepository;
+    private final InboxEventRepository inboxEventRepository;
     private final MedicalRecordOutboxEventPublisher outboxEventPublisher;
     private final ObjectMapper objectMapper;
 
     public MedicalRecordApplicationService(MedicalRecordDraftRepository draftRepository,
             MedicalRecordRepository recordRepository, CaseArchiveRepository archiveRepository,
-            MedicalRecordOutboxEventPublisher outboxEventPublisher, ObjectMapper objectMapper) {
+            InboxEventRepository inboxEventRepository, MedicalRecordOutboxEventPublisher outboxEventPublisher,
+            ObjectMapper objectMapper) {
         this.draftRepository = draftRepository;
         this.recordRepository = recordRepository;
         this.archiveRepository = archiveRepository;
+        this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
         this.objectMapper = objectMapper;
     }
@@ -90,6 +99,58 @@ public class MedicalRecordApplicationService {
                 ? MedicalRecordDraftStatus.AI_DEGRADED : MedicalRecordDraftStatus.READY);
         draft.setFinalWrittenAt(LocalDateTime.now());
         copyContent(request.content(), draft);
+        return toDraftResponse(draft);
+    }
+
+    @Transactional
+    public MedicalRecordDraftResponse applyAiStreamCompleted(AiStreamCompletedEventRequest request) {
+        if (!"AiStreamCompletedEvent".equals(request.eventType()) || !"ai-service".equals(request.producer())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported AI stream event source");
+        }
+        if (!MEDICAL_RECORD_DRAFT_SCENE.equals(request.scene())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported AI stream scene");
+        }
+        Long visitCaseId = parseVisitCaseId(request.businessType(), request.businessId());
+        if (inboxEventRepository.existsByEventId(request.eventId())) {
+            return draftRepository.findTopByVisitCaseIdOrderByIdDesc(visitCaseId)
+                    .map(this::toDraftResponse)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        }
+
+        InboxEvent inbox = new InboxEvent();
+        inbox.setEventId(request.eventId());
+        inbox.setEventType(request.eventType());
+        inbox.setHandlerName(AI_STREAM_COMPLETED_HANDLER);
+        inbox.setSourceService(request.producer());
+        inbox.setAggregateId(request.streamSessionId() == null ? request.businessId() : String.valueOf(request.streamSessionId()));
+        inbox.setAggregateVersion(request.aggregateVersion() == null ? 0 : request.aggregateVersion());
+        inbox.setStatus(InboxStatus.PROCESSING);
+        inbox.setRetryCount(0);
+        inbox.setTraceId(request.traceId());
+        inbox.setManualSkip(false);
+        inboxEventRepository.save(inbox);
+
+        MedicalRecordDraft draft = draftRepository.findTopByVisitCaseIdOrderByIdDesc(visitCaseId)
+                .orElseGet(MedicalRecordDraft::new);
+        if (draft.getId() == null) {
+            draft.setDraftNo("MRD" + UUID.randomUUID().toString().replace("-", "").substring(0, 21));
+        }
+        draft.setVisitCaseId(visitCaseId);
+        draft.setPatientId(requiredPatientId(request.patientId()));
+        draft.setDoctorStaffId(request.operatorStaffId());
+        draft.setAiRecordId(aiRecordIdentifier(request));
+        draft.setAiStreamSessionId(request.streamSessionNo());
+        draft.setSourceSnapshot(writeMap(request.metadata()));
+        draft.setRagHit(Boolean.TRUE.equals(request.ragHit()));
+        draft.setAiDegraded(Boolean.TRUE.equals(request.aiDegraded()));
+        draft.setStatus(Boolean.TRUE.equals(request.aiDegraded())
+                ? MedicalRecordDraftStatus.AI_DEGRADED : MedicalRecordDraftStatus.READY);
+        draft.setFinalWrittenAt(LocalDateTime.now());
+        copyContent(contentFromAiFinal(request), draft);
+        draftRepository.save(draft);
+
+        inbox.setStatus(InboxStatus.PROCESSED);
+        inbox.setProcessedAt(LocalDateTime.now());
         return toDraftResponse(draft);
     }
 
@@ -211,6 +272,64 @@ public class MedicalRecordApplicationService {
     private MedicalRecord requireRecordByVisit(Long visitCaseId) {
         return recordRepository.findByVisitCaseId(visitCaseId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.STATE_CONFLICT, "medical record not confirmed"));
+    }
+
+    private Long parseVisitCaseId(String businessType, String businessId) {
+        if (!"VISIT".equals(businessType) || businessId == null || businessId.isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "AI stream event must target VISIT business");
+        }
+        try {
+            return Long.valueOf(businessId);
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "AI stream VISIT businessId must be numeric");
+        }
+    }
+
+    private Long requiredPatientId(Long patientId) {
+        if (patientId == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "patientId is required");
+        }
+        return patientId;
+    }
+
+    private String aiRecordIdentifier(AiStreamCompletedEventRequest request) {
+        if (request.aiRecordNo() != null && !request.aiRecordNo().isBlank()) {
+            return request.aiRecordNo();
+        }
+        return request.aiRecordId() == null ? null : String.valueOf(request.aiRecordId());
+    }
+
+    private MedicalRecordContentRequest contentFromAiFinal(AiStreamCompletedEventRequest request) {
+        Map<String, Object> result = request.finalResult() == null ? Map.of() : request.finalResult();
+        return new MedicalRecordContentRequest(
+                stringValue(result, "chiefComplaint", request.finalText()),
+                stringValue(result, "presentIllness", request.finalText()),
+                stringValue(result, "pastHistory", null),
+                stringValue(result, "physicalExam", null),
+                stringValue(result, "auxiliaryExamSummary", null),
+                stringValue(result, "treatmentSummary", null),
+                stringValue(result, "diagnosis", null),
+                stringValue(result, "treatmentAdvice", null));
+    }
+
+    private String stringValue(Map<String, Object> values, String key, String fallback) {
+        Object value = values.get(key);
+        if (value == null) {
+            return fallback;
+        }
+        String text = value.toString();
+        return text.isBlank() ? fallback : text;
+    }
+
+    private String writeMap(Map<String, Object> value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "AI stream metadata serialize failed");
+        }
     }
 
     private Long staffId(CurrentUserInfo currentUser, Long fallback) {
