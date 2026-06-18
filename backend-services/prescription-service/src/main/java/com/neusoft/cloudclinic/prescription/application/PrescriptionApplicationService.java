@@ -358,7 +358,8 @@ public class PrescriptionApplicationService {
 
     private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
             String eventType, String handlerName) {
-        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+        if (eventId == null || eventId.isBlank()
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId, handlerName)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
@@ -377,7 +378,11 @@ public class PrescriptionApplicationService {
     }
 
     private boolean isDuplicateEvent(String eventId) {
-        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
+        return eventId != null && !eventId.isBlank()
+                && (inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "prescription.apply-payment-succeeded")
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "prescription.apply-refund-terminal"));
     }
 
     private PrescriptionAiReviewRecord createAiReviewRecord(Prescription prescription) {

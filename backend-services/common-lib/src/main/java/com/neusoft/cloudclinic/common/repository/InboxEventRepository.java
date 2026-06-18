@@ -11,7 +11,11 @@ public interface InboxEventRepository extends JpaRepository<InboxEvent, Long> {
 
     Optional<InboxEvent> findByEventId(String eventId);
 
+    Optional<InboxEvent> findByEventIdAndHandlerName(String eventId, String handlerName);
+
     boolean existsByEventId(String eventId);
+
+    boolean existsByEventIdAndHandlerName(String eventId, String handlerName);
 
     List<InboxEvent> findByStatus(InboxStatus status);
 

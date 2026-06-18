@@ -26,7 +26,7 @@ public class NotificationSecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**", "/doc.html",
                                 "/webjars/**", "/knife4j/**", "/actuator/health", "/api/internal/notifications/**",
-                                "/ws/notifications")
+                                "/api/internal/notification/**", "/ws/notifications")
                         .permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(cleanupFilter, UsernamePasswordAuthenticationFilter.class)

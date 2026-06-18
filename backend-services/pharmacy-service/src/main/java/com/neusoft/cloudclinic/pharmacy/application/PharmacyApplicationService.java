@@ -71,7 +71,8 @@ public class PharmacyApplicationService {
 
     private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
             String eventType, String handlerName) {
-        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+        if (eventId == null || eventId.isBlank()
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId, handlerName)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
@@ -90,7 +91,11 @@ public class PharmacyApplicationService {
     }
 
     private boolean isDuplicateEvent(String eventId) {
-        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
+        return eventId != null && !eventId.isBlank()
+                && (inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "pharmacy.apply-prescription-paid")
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "pharmacy.apply-refund-terminal"));
     }
 
     @Transactional(readOnly = true)

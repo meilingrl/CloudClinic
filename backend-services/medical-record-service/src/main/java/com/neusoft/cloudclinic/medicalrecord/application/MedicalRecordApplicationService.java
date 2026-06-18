@@ -116,7 +116,7 @@ public class MedicalRecordApplicationService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported AI stream scene");
         }
         Long visitCaseId = parseVisitCaseId(request.businessType(), request.businessId());
-        if (inboxEventRepository.existsByEventId(request.eventId())) {
+        if (inboxEventRepository.existsByEventIdAndHandlerName(request.eventId(), AI_STREAM_COMPLETED_HANDLER)) {
             return draftRepository.findTopByVisitCaseIdOrderByIdDesc(visitCaseId)
                     .map(this::toDraftResponse)
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));

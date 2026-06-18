@@ -265,7 +265,8 @@ public class MedicalTechApplicationService {
 
     private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
             String eventType, String handlerName) {
-        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+        if (eventId == null || eventId.isBlank()
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId, handlerName)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
@@ -284,7 +285,11 @@ public class MedicalTechApplicationService {
     }
 
     private boolean isDuplicateEvent(String eventId) {
-        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
+        return eventId != null && !eventId.isBlank()
+                && (inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "medical-tech.apply-payment-succeeded")
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "medical-tech.apply-refund-terminal"));
     }
 
     private java.util.Optional<MedicalTechTask> refundTargetTask(ApplyRefundTerminalEventRequest request) {

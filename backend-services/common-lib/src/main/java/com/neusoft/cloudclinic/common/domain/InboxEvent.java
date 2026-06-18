@@ -6,17 +6,24 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "inbox_event", indexes = {
-    @Index(name = "idx_inbox_event_event_id", columnList = "event_id"),
-    @Index(name = "idx_inbox_event_status", columnList = "status")
-})
+@Table(name = "inbox_event",
+    uniqueConstraints = @UniqueConstraint(
+        name = "uk_inbox_event_event_handler",
+        columnNames = {"event_id", "handler_name"}
+    ),
+    indexes = {
+        @Index(name = "idx_inbox_event_event_id", columnList = "event_id"),
+        @Index(name = "idx_inbox_event_status", columnList = "status")
+    }
+)
 public class InboxEvent extends BaseEntity {
 
-    @Column(name = "event_id", nullable = false, unique = true, length = 64)
+    @Column(name = "event_id", nullable = false, length = 64)
     private String eventId;
 
     @Column(name = "event_type", nullable = false, length = 128)

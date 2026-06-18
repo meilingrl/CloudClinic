@@ -267,7 +267,8 @@ public class TreatmentApplicationService {
 
     private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
             String eventType, String handlerName) {
-        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+        if (eventId == null || eventId.isBlank()
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId, handlerName)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
@@ -286,7 +287,11 @@ public class TreatmentApplicationService {
     }
 
     private boolean isDuplicateEvent(String eventId) {
-        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
+        return eventId != null && !eventId.isBlank()
+                && (inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "treatment.apply-payment-succeeded")
+                || inboxEventRepository.existsByEventIdAndHandlerName(eventId,
+                        "treatment.apply-refund-terminal"));
     }
 
     private java.util.Optional<TreatmentTask> refundTargetTask(ApplyRefundTerminalEventRequest request) {

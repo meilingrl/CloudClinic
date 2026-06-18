@@ -88,7 +88,8 @@ class MedicalRecordApplicationServiceTest {
 
     @Test
     void aiStreamCompletedEventCreatesReadyDraftAndRecordsInboxProcessed() {
-        when(inboxEventRepository.existsByEventId("evt-ai-stream-1")).thenReturn(false);
+        when(inboxEventRepository.existsByEventIdAndHandlerName("evt-ai-stream-1",
+                "medical-record.ai-stream-completed")).thenReturn(false);
         when(draftRepository.findTopByVisitCaseIdOrderByIdDesc(80001L)).thenReturn(Optional.empty());
         when(draftRepository.save(any(MedicalRecordDraft.class))).thenAnswer(invocation -> {
             MedicalRecordDraft saved = invocation.getArgument(0);
@@ -122,7 +123,8 @@ class MedicalRecordApplicationServiceTest {
         MedicalRecordDraft draft = draft(101L);
         draft.setStatus(MedicalRecordDraftStatus.READY);
         draft.setDiagnosis("上呼吸道感染");
-        when(inboxEventRepository.existsByEventId("evt-ai-stream-1")).thenReturn(true);
+        when(inboxEventRepository.existsByEventIdAndHandlerName("evt-ai-stream-1",
+                "medical-record.ai-stream-completed")).thenReturn(true);
         when(draftRepository.findTopByVisitCaseIdOrderByIdDesc(80001L)).thenReturn(Optional.of(draft));
 
         var response = service.applyAiStreamCompleted(aiStreamCompletedEvent("evt-ai-stream-1"));

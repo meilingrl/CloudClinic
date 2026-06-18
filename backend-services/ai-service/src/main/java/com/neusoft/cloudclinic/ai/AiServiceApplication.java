@@ -5,7 +5,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
-@SpringBootApplication
+@SpringBootApplication(scanBasePackages = {"com.neusoft.cloudclinic.ai", "com.neusoft.cloudclinic.common"})
 @EntityScan({"com.neusoft.cloudclinic.ai.domain", "com.neusoft.cloudclinic.common.domain"})
 @EnableJpaRepositories({"com.neusoft.cloudclinic.ai.repository", "com.neusoft.cloudclinic.common.repository"})
 public class AiServiceApplication {
