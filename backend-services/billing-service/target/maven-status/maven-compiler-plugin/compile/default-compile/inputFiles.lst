@@ -38,5 +38,8 @@
 /root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/repository/PaymentRecordRepository.java
 /root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/repository/RefundRecordRepository.java
 /root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/repository/SettlementRecordRepository.java
+/root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/security/BillingAuthenticationToken.java
+/root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/security/BillingJwtAuthenticationFilter.java
 /root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/security/CurrentUserHolderCleanupFilter.java
+/root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/security/JsonAuthenticationEntryPoint.java
 /root/work/backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/security/ServiceTokenGuard.java

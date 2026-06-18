@@ -23,7 +23,9 @@ import com.neusoft.cloudclinic.billing.repository.InvoiceRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.PaymentRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.RefundRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.SettlementRecordRepository;
+import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -32,13 +34,16 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class BillingApplicationServiceTest {
@@ -117,6 +122,175 @@ class BillingApplicationServiceTest {
 
         assertThatThrownBy(() -> service.pay(99L, new PayChargeBillRequest("MOCK_PAY", "patient", "trace")))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void listForCurrentPatientUsesPatientIdFromCurrentUser() {
+        ChargeBill bill = unpaidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findByPatientIdOrderByCreatedAtDesc(7L)).thenReturn(List.of(bill));
+
+        var result = service.listForCurrentPatient(patientUser(7L));
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).patientId()).isEqualTo(7L);
+        verify(chargeBillRepository).findByPatientIdOrderByCreatedAtDesc(7L);
+    }
+
+    @Test
+    void listForCurrentPatientRejectsNonPatientRole() {
+        assertThatThrownBy(() -> service.listForCurrentPatient(staffUserWithPatientId("DOCTOR", 7L)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findByPatientIdOrderByCreatedAtDesc(any());
+    }
+
+    @Test
+    void listForCurrentPatientRejectsMissingPatientId() {
+        assertThatThrownBy(() -> service.listForCurrentPatient(patientUser(null)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(chargeBillRepository);
+    }
+
+    @Test
+    void listForCurrentPatientRejectsNullCurrentUser() {
+        assertThatThrownBy(() -> service.listForCurrentPatient(null))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(chargeBillRepository);
+    }
+
+    @Test
+    void getForCurrentPatientReturnsOwnBill() {
+        ChargeBill bill = unpaidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        var result = service.getForCurrentPatient(patientUser(7L), 99L);
+
+        assertThat(result.id()).isEqualTo(99L);
+        assertThat(result.patientId()).isEqualTo(7L);
+    }
+
+    @Test
+    void getForCurrentPatientReturnsNotFoundForMissingBill() {
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.getForCurrentPatient(patientUser(7L), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+    }
+
+    @Test
+    void getForCurrentPatientRejectsMissingPatientIdBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.getForCurrentPatient(patientUser(null), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+    }
+
+    @Test
+    void getForCurrentPatientRejectsNonPatientRoleBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.getForCurrentPatient(staffUserWithPatientId("DOCTOR", 7L), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+    }
+
+    @Test
+    void getForCurrentPatientRejectsOtherPatientBill() {
+        ChargeBill bill = unpaidBill();
+        bill.setPatientId(8L);
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        assertThatThrownBy(() -> service.getForCurrentPatient(patientUser(7L), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    }
+
+    @Test
+    void payForCurrentPatientPaysOwnBillAndPublishesPaymentSucceeded() {
+        ChargeBill bill = unpaidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+        when(paymentRecordRepository.save(any(PaymentRecord.class))).thenAnswer(invocation -> {
+            PaymentRecord payment = invocation.getArgument(0);
+            ReflectionTestUtils.setField(payment, "id", 100L);
+            return payment;
+        });
+
+        var response = service.payForCurrentPatient(patientUser(7L), 99L,
+                new PayChargeBillRequest("MOCK_PAY", "patient", "trace"));
+
+        assertThat(response.paymentRecordId()).isEqualTo(100L);
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.PAID);
+        verify(outboxEventPublisher).publish(eq("PaymentSucceededEvent"), eq("PaymentRecord"), eq(100L),
+                any(), eq("billing.payment.succeeded.v1"), eq("REGISTRATION"), any());
+    }
+
+    @Test
+    void payForCurrentPatientRejectsOtherPatientBillWithoutPaymentOrOutbox() {
+        ChargeBill bill = unpaidBill();
+        bill.setPatientId(8L);
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        assertThatThrownBy(() -> service.payForCurrentPatient(patientUser(7L), 99L,
+                new PayChargeBillRequest("MOCK_PAY", "patient", "trace")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(paymentRecordRepository, never()).save(any(PaymentRecord.class));
+        verify(outboxEventPublisher, never()).publish(eq("PaymentSucceededEvent"), any(), any(), any(), any(),
+                any(), any());
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.UNPAID);
+    }
+
+    @Test
+    void payForCurrentPatientRejectsNonPatientBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.payForCurrentPatient(staffUserWithPatientId("DOCTOR", 7L), 99L,
+                new PayChargeBillRequest("MOCK_PAY", "patient", "trace")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(paymentRecordRepository, never()).save(any(PaymentRecord.class));
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void payForCurrentPatientRejectsMissingPatientIdBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.payForCurrentPatient(patientUser(null), 99L,
+                new PayChargeBillRequest("MOCK_PAY", "patient", "trace")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(paymentRecordRepository, never()).save(any(PaymentRecord.class));
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void payForCurrentPatientRejectsAlreadyPaidOwnBill() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        assertThatThrownBy(() -> service.payForCurrentPatient(patientUser(7L), 99L,
+                new PayChargeBillRequest("MOCK_PAY", "patient", "trace")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        verify(paymentRecordRepository, never()).save(any(PaymentRecord.class));
+        verify(outboxEventPublisher, never()).publish(eq("PaymentSucceededEvent"), any(), any(), any(), any(),
+                any(), any());
     }
 
     @Test
@@ -252,5 +426,15 @@ class BillingApplicationServiceTest {
         refund.setReason("退费");
         refund.setAppliedAt(LocalDateTime.now());
         return refund;
+    }
+
+    private CurrentUserInfo patientUser(Long patientId) {
+        return new CurrentUserInfo(1L, "PATIENT", Set.of("PATIENT"), patientId, null, null, null,
+                "default", 0L, 0L);
+    }
+
+    private CurrentUserInfo staffUserWithPatientId(String role, Long patientId) {
+        return new CurrentUserInfo(2L, role, Set.of(role), patientId, 10L, null, null,
+                "default", 0L, 0L);
     }
 }

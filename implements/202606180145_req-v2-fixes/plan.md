@@ -20,3 +20,14 @@
 任务：修复 `api-gateway` 的 `org.webjars:swagger-ui` 依赖收敛冲突，使 `cd /root/work/backend-services && mvn -pl api-gateway -Dtest=GatewayAuthenticationFilterTest test` 不跳过 Enforcer 即可执行并通过；预期修改 `backend-services/pom.xml` 和/或 `backend-services/api-gateway/pom.xml`，必要时补充 Maven 依赖树验证说明。
 选择理由：该构建门禁阻断 v1 网关患者兼容入口修复的正式验收；在继续推进更大的认证、事件链路和验收整改前，应先恢复目标模块的可验证性，避免后续所有 api-gateway 任务都只能依赖绕过 Enforcer 的结果。
 上下文：根 POM 定义 `swagger-ui.version=5.32.2`，但 `knife4j-openapi3-jakarta-spring-boot-starter:4.5.0` 通过 `springdoc-openapi-starter-webmvc-ui:2.3.0` 传递 `org.webjars:swagger-ui:5.10.3`；`api-gateway/pom.xml` 又直接声明 `org.webjars:swagger-ui:${swagger-ui.version}`。`api-gateway` 的本地 Enforcer 已禁止传递 Knife4j 进入 WebFlux 网关，但依赖收敛规则仍会检查反应堆内 `common-lib-core` 的传递链路。
+
+---
+
+## R3 PASSED 修复 api-gateway swagger-ui 依赖收敛
+结果：v2 在 `backend-services/api-gateway/pom.xml` 的 `common-lib-core` 依赖下增加传递依赖排除，阻断 stale 本地 `common-lib-core` POM 可能带入的 Servlet MVC、Tomcat、Knife4j、Springdoc WebMVC UI 和重复 Swagger UI，同时保留网关直接 `org.webjars:swagger-ui:${swagger-ui.version}` 依赖。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl api-gateway -Dtest=GatewayAuthenticationFilterTest test` 通过 9 个用例；额外执行 `mvn -pl api-gateway -Dtest=ApiGatewayDependencyIsolationTest test` 通过 4 个用例；Enforcer 的依赖收敛、上界依赖和 api-gateway bannedDependencies 均通过。
+
+## R3 NEW 收费账单患者读写入口接入 JWT 与本人校验
+任务：修复 billing-service 公共收费账单列表、详情和支付入口的认证与患者本人边界；预期新增 billing JWT 认证过滤器、认证 token 与 JSON entry point，修改 `BillingSecurityConfig`、`BillingController` 和 `BillingApplicationService` 中账单列表/详情/支付的调用契约，并补充安全与应用服务测试。退款审批、发票和日结的收费员/管理员角色授权留给后续任务拆分。
+选择理由：R1/R2 审查均指出 billing 公共 REST 接口未鉴权且按客户端 `patientId` 决定数据范围，属于资金和患者费用事实源的严重越权面。网关患者入口和 api-gateway 验证性已修复后，应优先把收费账单最核心的患者可见与支付路径改为服务端 JWT 事实驱动，为后续退款、发票、日结和主链路支付事件整改建立安全前置条件。
+上下文：`backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/config/BillingSecurityConfig.java` 当前对 `/api/billing/**` 使用 `.anyRequest().permitAll()`，只注册 `CurrentUserHolderCleanupFilter`；`BillingController.list(@RequestParam Long patientId)` 信任请求参数，`get` 和 `pay` 不接收 `@CurrentUser`；`BillingApplicationService.listByPatient(Long)`、`get(Long)`、`pay(Long, PayChargeBillRequest)` 未校验账单 `patientId` 与当前 JWT 的 `patientId` 一致。其他服务已有可复用模式，例如 `RegistrationSecurityConfig`/`RegistrationJwtAuthenticationFilter` 和 `OutpatientSecurityConfig`/`OutpatientJwtAuthenticationFilter` 使用 `JwtTokenProvider` 解析 JWT、写入 `CurrentUserHolder` 与 Spring Security `Authentication`，缺失 token 由 Spring Security entry point 返回 `AUTH_REQUIRED`，非法或过期 token 由 filter 返回 `AUTH_REQUIRED`/`TOKEN_EXPIRED`。

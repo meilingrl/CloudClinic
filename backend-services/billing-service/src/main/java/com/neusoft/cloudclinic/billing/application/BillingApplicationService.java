@@ -35,6 +35,7 @@ import com.neusoft.cloudclinic.billing.repository.RefundRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.SettlementRecordRepository;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -83,6 +84,36 @@ public class BillingApplicationService {
     public PaymentResponse pay(Long chargeBillId, PayChargeBillRequest request) {
         ChargeBill bill = chargeBillRepository.findById(chargeBillId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return payBill(bill, request);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ChargeBillResponse> listForCurrentPatient(CurrentUserInfo currentUser) {
+        Long patientId = requirePatientId(currentUser);
+        return chargeBillRepository.findByPatientIdOrderByCreatedAtDesc(patientId).stream()
+                .map(this::toChargeBillResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public ChargeBillResponse getForCurrentPatient(CurrentUserInfo currentUser, Long chargeBillId) {
+        Long patientId = requirePatientId(currentUser);
+        ChargeBill bill = chargeBillRepository.findById(chargeBillId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requirePatientOwnership(bill, patientId);
+        return toChargeBillResponse(bill);
+    }
+
+    @Transactional
+    public PaymentResponse payForCurrentPatient(CurrentUserInfo currentUser, Long chargeBillId,
+            PayChargeBillRequest request) {
+        Long patientId = requirePatientId(currentUser);
+        ChargeBill bill = chargeBillRepository.findById(chargeBillId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requirePatientOwnership(bill, patientId);
+        return payBill(bill, request);
+    }
+
+    private PaymentResponse payBill(ChargeBill bill, PayChargeBillRequest request) {
         if (bill.getStatus() == ChargeBillStatus.PAID) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
@@ -105,6 +136,20 @@ public class BillingApplicationService {
         publishPaymentSucceeded(bill, payment);
         return new PaymentResponse(payment.getId(), payment.getPaymentNo(), bill.getId(), payment.getAmount(),
                 payment.getStatus().name(), payment.getPaidAt());
+    }
+
+    private Long requirePatientId(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getPatientId() == null
+                || !"PATIENT".equals(currentUser.getActiveRole())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return currentUser.getPatientId();
+    }
+
+    private void requirePatientOwnership(ChargeBill bill, Long currentPatientId) {
+        if (!currentPatientId.equals(bill.getPatientId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
     }
 
     @Transactional(readOnly = true)
