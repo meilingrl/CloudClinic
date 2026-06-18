@@ -22,5 +22,6 @@ public record ApplyPrescriptionPaidEventRequest(
         Long paymentRecordId,
         BigDecimal paidAmount,
         LocalDateTime paidAt,
-        @Valid @NotEmpty List<DispenseItemRequest> items) {
+        @Valid @NotEmpty List<DispenseItemRequest> items,
+        String traceId) {
 }

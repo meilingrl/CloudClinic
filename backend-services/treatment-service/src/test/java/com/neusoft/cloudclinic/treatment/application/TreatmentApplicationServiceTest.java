@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecord;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecordStatus;
@@ -39,9 +40,10 @@ class TreatmentApplicationServiceTest {
     private final TreatmentExecutionRecordRepository recordRepository = mock(TreatmentExecutionRecordRepository.class);
     private final TreatmentManualReviewRecordRepository manualReviewRecordRepository =
             mock(TreatmentManualReviewRecordRepository.class);
+    private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final TreatmentOutboxEventPublisher outboxEventPublisher = mock(TreatmentOutboxEventPublisher.class);
     private final TreatmentApplicationService service = new TreatmentApplicationService(
-            taskRepository, recordRepository, manualReviewRecordRepository, outboxEventPublisher);
+            taskRepository, recordRepository, manualReviewRecordRepository, inboxEventRepository, outboxEventPublisher);
 
     @Test
     void paymentSucceededCreatesTreatmentTaskIdempotently() {
@@ -171,7 +173,9 @@ class TreatmentApplicationServiceTest {
     private ApplyPaymentSucceededEventRequest payment(String businessType, Long chargeBillId,
             Long paymentRecordId, String itemName) {
         return new ApplyPaymentSucceededEventRequest("event-" + paymentRecordId, paymentRecordId, chargeBillId,
-                businessType, 90011L, 1001L, 90011L, 80001L, 70001L, 6101L, itemName);
+                businessType, 90011L, 1001L, 90011L, 80001L, 70001L, 6101L, itemName,
+                301L, 12L, 21L, "治疗科", java.math.BigDecimal.TEN, java.time.LocalDateTime.now(),
+                "trace-" + paymentRecordId);
     }
 
     private TreatmentTask task(Long id, TreatmentTaskStatus status) {

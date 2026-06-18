@@ -1,7 +1,10 @@
 package com.neusoft.cloudclinic.pharmacy.application;
 
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.domain.InboxEvent;
+import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseItem;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseOrder;
@@ -38,22 +41,44 @@ public class PharmacyApplicationService {
     private final DispenseOrderRepository dispenseOrderRepository;
     private final DispenseItemRepository dispenseItemRepository;
     private final PharmacyReturnRecordRepository returnRecordRepository;
+    private final InboxEventRepository inboxEventRepository;
     private final PharmacyOutboxEventPublisher outboxEventPublisher;
 
     public PharmacyApplicationService(DispenseOrderRepository dispenseOrderRepository,
             DispenseItemRepository dispenseItemRepository, PharmacyReturnRecordRepository returnRecordRepository,
-            PharmacyOutboxEventPublisher outboxEventPublisher) {
+            InboxEventRepository inboxEventRepository, PharmacyOutboxEventPublisher outboxEventPublisher) {
         this.dispenseOrderRepository = dispenseOrderRepository;
         this.dispenseItemRepository = dispenseItemRepository;
         this.returnRecordRepository = returnRecordRepository;
+        this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
     }
 
     @Transactional
     public DispenseOrderResponse applyPrescriptionPaid(ApplyPrescriptionPaidEventRequest request) {
+        recordInboxIfNew(request.eventId(), request.prescriptionId(), request.traceId());
         return dispenseOrderRepository.findByPrescriptionId(request.prescriptionId())
                 .map(existing -> toResponse(existing, items(existing.getId())))
                 .orElseGet(() -> createWaitingOrder(request));
+    }
+
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+            return;
+        }
+        InboxEvent inbox = new InboxEvent();
+        inbox.setEventId(eventId);
+        inbox.setEventType("PrescriptionPaidEvent");
+        inbox.setHandlerName("pharmacy.apply-prescription-paid");
+        inbox.setSourceService("prescription-service");
+        inbox.setAggregateId(String.valueOf(aggregateId));
+        inbox.setAggregateVersion(1);
+        inbox.setStatus(InboxStatus.PROCESSED);
+        inbox.setRetryCount(0);
+        inbox.setProcessedAt(LocalDateTime.now());
+        inbox.setTraceId(traceId);
+        inbox.setManualSkip(false);
+        inboxEventRepository.save(inbox);
     }
 
     @Transactional(readOnly = true)

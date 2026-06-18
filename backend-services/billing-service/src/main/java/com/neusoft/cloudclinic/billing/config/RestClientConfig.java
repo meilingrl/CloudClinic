@@ -13,4 +13,22 @@ public class RestClientConfig {
     public RestClient registrationRestClient(RegistrationClientProperties properties) {
         return RestClient.builder().baseUrl(properties.getBaseUrl()).build();
     }
+
+    @Bean
+    @Qualifier("medicalTechRestClient")
+    public RestClient medicalTechRestClient(MedicalTechClientProperties properties) {
+        return RestClient.builder().baseUrl(properties.getBaseUrl()).build();
+    }
+
+    @Bean
+    @Qualifier("treatmentRestClient")
+    public RestClient treatmentRestClient(TreatmentClientProperties properties) {
+        return RestClient.builder().baseUrl(properties.getBaseUrl()).build();
+    }
+
+    @Bean
+    @Qualifier("prescriptionRestClient")
+    public RestClient prescriptionRestClient(PrescriptionClientProperties properties) {
+        return RestClient.builder().baseUrl(properties.getBaseUrl()).build();
+    }
 }

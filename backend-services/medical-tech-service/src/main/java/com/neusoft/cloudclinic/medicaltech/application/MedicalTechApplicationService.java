@@ -1,7 +1,10 @@
 package com.neusoft.cloudclinic.medicaltech.application;
 
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.domain.InboxEvent;
+import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicaltech.domain.AiPreliminaryReport;
 import com.neusoft.cloudclinic.medicaltech.domain.AiReportStatus;
@@ -39,16 +42,19 @@ public class MedicalTechApplicationService {
     private final MedicalTechTaskRepository taskRepository;
     private final AiPreliminaryReportRepository aiReportRepository;
     private final FinalResultRepository finalResultRepository;
+    private final InboxEventRepository inboxEventRepository;
     private final MedicalTechOutboxEventPublisher outboxEventPublisher;
     private final AiSceneClient aiSceneClient;
     private final ObjectMapper objectMapper;
 
     public MedicalTechApplicationService(MedicalTechTaskRepository taskRepository,
             AiPreliminaryReportRepository aiReportRepository, FinalResultRepository finalResultRepository,
-            MedicalTechOutboxEventPublisher outboxEventPublisher, AiSceneClient aiSceneClient, ObjectMapper objectMapper) {
+            InboxEventRepository inboxEventRepository, MedicalTechOutboxEventPublisher outboxEventPublisher,
+            AiSceneClient aiSceneClient, ObjectMapper objectMapper) {
         this.taskRepository = taskRepository;
         this.aiReportRepository = aiReportRepository;
         this.finalResultRepository = finalResultRepository;
+        this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
         this.aiSceneClient = aiSceneClient;
         this.objectMapper = objectMapper;
@@ -57,6 +63,7 @@ public class MedicalTechApplicationService {
     @Transactional
     public MedicalTechTaskResponse applyPaymentSucceeded(ApplyPaymentSucceededEventRequest request) {
         MedicalTechTaskType taskType = parseSupportedType(request.businessType());
+        recordInboxIfNew(request.eventId(), request.businessId(), request.traceId());
         return taskRepository.findByPaymentRecordId(request.paymentRecordId())
                 .or(() -> taskRepository.findByChargeBillId(request.chargeBillId()))
                 .map(this::toTaskResponse)
@@ -213,7 +220,27 @@ public class MedicalTechApplicationService {
         task.setItemName(request.itemName() == null || request.itemName().isBlank()
                 ? defaultItemName(taskType) : request.itemName());
         taskRepository.save(task);
+        publishTaskCreated(task, request);
         return toTaskResponse(task);
+    }
+
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+            return;
+        }
+        InboxEvent inbox = new InboxEvent();
+        inbox.setEventId(eventId);
+        inbox.setEventType("PaymentSucceededEvent");
+        inbox.setHandlerName("medical-tech.apply-payment-succeeded");
+        inbox.setSourceService("billing-service");
+        inbox.setAggregateId(String.valueOf(aggregateId));
+        inbox.setAggregateVersion(1);
+        inbox.setStatus(InboxStatus.PROCESSED);
+        inbox.setRetryCount(0);
+        inbox.setProcessedAt(LocalDateTime.now());
+        inbox.setTraceId(traceId);
+        inbox.setManualSkip(false);
+        inboxEventRepository.save(inbox);
     }
 
     private MedicalTechTaskType parseSupportedType(String businessType) {
@@ -309,6 +336,37 @@ public class MedicalTechApplicationService {
         payload.put("confirmedAt", result.getConfirmedAt().toString());
         outboxEventPublisher.publish("MedicalTechTaskCompletedEvent", "MedicalTechTask", task.getId(),
                 task.getVersion(), "medical-tech.task.completed.v1", payload);
+    }
+
+    private void publishTaskCreated(MedicalTechTask task, ApplyPaymentSucceededEventRequest request) {
+        Map<String, Object> payload = taskPayload(task);
+        payload.put("doctorStaffId", request.doctorStaffId());
+        payload.put("doctorProfileId", request.doctorProfileId());
+        payload.put("departmentId", request.departmentId());
+        payload.put("departmentName", request.departmentName());
+        payload.put("paidAmount", request.paidAmount());
+        payload.put("paidAt", request.paidAt() == null ? null : request.paidAt().toString());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("MedicalTechTaskCreatedEvent", "MedicalTechTask", task.getId(),
+                task.getVersion(), "medical-tech.task.created.v1", payload);
+    }
+
+    private Map<String, Object> taskPayload(MedicalTechTask task) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("medicalTechTaskId", task.getId());
+        payload.put("taskId", task.getId());
+        payload.put("taskNo", task.getTaskNo());
+        payload.put("taskType", task.getTaskType().name());
+        payload.put("status", task.getStatus().name());
+        payload.put("medicalOrderId", task.getMedicalOrderId());
+        payload.put("visitCaseId", task.getVisitCaseId());
+        payload.put("registrationId", task.getRegistrationId());
+        payload.put("patientId", task.getPatientId());
+        payload.put("chargeBillId", task.getChargeBillId());
+        payload.put("paymentRecordId", task.getPaymentRecordId());
+        payload.put("itemId", task.getItemId());
+        payload.put("itemName", task.getItemName());
+        return payload;
     }
 
     private MedicalTechTaskResponse toTaskResponse(MedicalTechTask task) {

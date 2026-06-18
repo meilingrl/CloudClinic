@@ -1204,7 +1204,7 @@ class BillingApplicationServiceTest {
 
     private CreateChargeBillRequest request() {
         return new CreateChargeBillRequest("REGISTRATION", 10L, 7L, BigDecimal.valueOf(20), "挂号费",
-                "registration:10");
+                null, null, null, null, null, null, null, null, "registration:10");
     }
 
     private ChargeBill unpaidBill() {

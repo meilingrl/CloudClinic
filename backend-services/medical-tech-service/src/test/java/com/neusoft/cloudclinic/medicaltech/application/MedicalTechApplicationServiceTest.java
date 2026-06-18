@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicaltech.domain.AiPreliminaryReport;
 import com.neusoft.cloudclinic.medicaltech.domain.AiReportStatus;
@@ -42,11 +43,12 @@ class MedicalTechApplicationServiceTest {
     private final MedicalTechTaskRepository taskRepository = mock(MedicalTechTaskRepository.class);
     private final AiPreliminaryReportRepository aiReportRepository = mock(AiPreliminaryReportRepository.class);
     private final FinalResultRepository finalResultRepository = mock(FinalResultRepository.class);
+    private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final MedicalTechOutboxEventPublisher outboxEventPublisher = mock(MedicalTechOutboxEventPublisher.class);
     private final AiSceneClient aiSceneClient = mock(AiSceneClient.class);
     private final MedicalTechApplicationService service = new MedicalTechApplicationService(
-            taskRepository, aiReportRepository, finalResultRepository, outboxEventPublisher, aiSceneClient,
-            new ObjectMapper());
+            taskRepository, aiReportRepository, finalResultRepository, inboxEventRepository, outboxEventPublisher,
+            aiSceneClient, new ObjectMapper());
 
     @Test
     void paymentSucceededCreatesExaminationTaskIdempotently() {
@@ -193,7 +195,9 @@ class MedicalTechApplicationServiceTest {
     private ApplyPaymentSucceededEventRequest payment(String businessType, Long chargeBillId,
             Long paymentRecordId, String itemName) {
         return new ApplyPaymentSucceededEventRequest("event-" + paymentRecordId, paymentRecordId, chargeBillId,
-                businessType, 90001L, 1001L, 90001L, 80001L, 70001L, 6001L, itemName);
+                businessType, 90001L, 1001L, 90001L, 80001L, 70001L, 6001L, itemName,
+                301L, 12L, 21L, "放射科", java.math.BigDecimal.TEN, java.time.LocalDateTime.now(),
+                "trace-" + paymentRecordId);
     }
 
     private MedicalTechTask task(Long id, MedicalTechTaskType taskType, MedicalTechTaskStatus status) {

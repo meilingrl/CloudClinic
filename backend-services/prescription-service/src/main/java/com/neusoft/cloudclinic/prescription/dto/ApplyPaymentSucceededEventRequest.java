@@ -13,5 +13,6 @@ public record ApplyPaymentSucceededEventRequest(
         @NotNull Long businessId,
         @NotNull Long patientId,
         BigDecimal paidAmount,
-        LocalDateTime paidAt) {
+        LocalDateTime paidAt,
+        String traceId) {
 }

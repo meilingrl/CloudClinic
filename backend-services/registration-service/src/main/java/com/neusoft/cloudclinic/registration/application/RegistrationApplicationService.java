@@ -99,7 +99,7 @@ public class RegistrationApplicationService {
 
         var bill = billingServiceClient.createRegistrationBill(new CreateChargeBillCommand("REGISTRATION",
                 registration.getId(), patientId, registration.getRegistrationFee(), "挂号费",
-                "registration:" + registration.getId()), null);
+                null, null, null, null, null, null, null, null, "registration:" + registration.getId()), null);
         if (bill.chargeBillId() != null) {
             registration.setChargeBillId(bill.chargeBillId());
             registration.setStatus(RegistrationStatus.WAITING_PAYMENT);
@@ -222,7 +222,7 @@ public class RegistrationApplicationService {
         if ("CREATE_CHARGE_BILL".equals(registration.getCompensationAction())) {
             var bill = billingServiceClient.createRegistrationBill(new CreateChargeBillCommand("REGISTRATION",
                     registration.getId(), registration.getPatientId(), registration.getRegistrationFee(), "挂号费",
-                    "registration:" + registration.getId()), null);
+                    null, null, null, null, null, null, null, null, "registration:" + registration.getId()), null);
             if (bill.chargeBillId() != null) {
                 registration.setChargeBillId(bill.chargeBillId());
                 registration.setStatus(RegistrationStatus.WAITING_PAYMENT);

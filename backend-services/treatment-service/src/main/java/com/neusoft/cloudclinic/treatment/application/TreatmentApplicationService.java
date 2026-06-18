@@ -1,7 +1,10 @@
 package com.neusoft.cloudclinic.treatment.application;
 
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.domain.InboxEvent;
+import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecord;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentExecutionRecordStatus;
@@ -34,21 +37,25 @@ public class TreatmentApplicationService {
     private final TreatmentTaskRepository taskRepository;
     private final TreatmentExecutionRecordRepository recordRepository;
     private final TreatmentManualReviewRecordRepository manualReviewRecordRepository;
+    private final InboxEventRepository inboxEventRepository;
     private final TreatmentOutboxEventPublisher outboxEventPublisher;
 
     public TreatmentApplicationService(TreatmentTaskRepository taskRepository,
             TreatmentExecutionRecordRepository recordRepository,
             TreatmentManualReviewRecordRepository manualReviewRecordRepository,
+            InboxEventRepository inboxEventRepository,
             TreatmentOutboxEventPublisher outboxEventPublisher) {
         this.taskRepository = taskRepository;
         this.recordRepository = recordRepository;
         this.manualReviewRecordRepository = manualReviewRecordRepository;
+        this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
     }
 
     @Transactional
     public TreatmentTaskResponse applyPaymentSucceeded(ApplyPaymentSucceededEventRequest request) {
         TreatmentTaskType taskType = parseSupportedType(request.businessType());
+        recordInboxIfNew(request.eventId(), request.businessId(), request.traceId());
         return taskRepository.findByPaymentRecordId(request.paymentRecordId())
                 .or(() -> taskRepository.findByChargeBillId(request.chargeBillId()))
                 .map(this::toTaskResponse)
@@ -218,7 +225,27 @@ public class TreatmentApplicationService {
         task.setItemName(request.itemName() == null || request.itemName().isBlank()
                 ? defaultItemName(taskType) : request.itemName());
         taskRepository.save(task);
+        publishTaskCreated(task, request);
         return toTaskResponse(task);
+    }
+
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+            return;
+        }
+        InboxEvent inbox = new InboxEvent();
+        inbox.setEventId(eventId);
+        inbox.setEventType("PaymentSucceededEvent");
+        inbox.setHandlerName("treatment.apply-payment-succeeded");
+        inbox.setSourceService("billing-service");
+        inbox.setAggregateId(String.valueOf(aggregateId));
+        inbox.setAggregateVersion(1);
+        inbox.setStatus(InboxStatus.PROCESSED);
+        inbox.setRetryCount(0);
+        inbox.setProcessedAt(LocalDateTime.now());
+        inbox.setTraceId(traceId);
+        inbox.setManualSkip(false);
+        inboxEventRepository.save(inbox);
     }
 
     private TreatmentTaskType parseSupportedType(String businessType) {
@@ -264,6 +291,37 @@ public class TreatmentApplicationService {
         payload.put("completedAt", task.getCompletedAt().toString());
         outboxEventPublisher.publish("TreatmentCompletedEvent", "TreatmentTask", task.getId(),
                 task.getVersion(), "treatment.completed.v1", payload);
+    }
+
+    private void publishTaskCreated(TreatmentTask task, ApplyPaymentSucceededEventRequest request) {
+        Map<String, Object> payload = taskPayload(task);
+        payload.put("doctorStaffId", request.doctorStaffId());
+        payload.put("doctorProfileId", request.doctorProfileId());
+        payload.put("departmentId", request.departmentId());
+        payload.put("departmentName", request.departmentName());
+        payload.put("paidAmount", request.paidAmount());
+        payload.put("paidAt", request.paidAt() == null ? null : request.paidAt().toString());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("TreatmentTaskCreatedEvent", "TreatmentTask", task.getId(),
+                task.getVersion(), "treatment.task.created.v1", payload);
+    }
+
+    private Map<String, Object> taskPayload(TreatmentTask task) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("treatmentTaskId", task.getId());
+        payload.put("taskId", task.getId());
+        payload.put("taskNo", task.getTaskNo());
+        payload.put("taskType", task.getTaskType().name());
+        payload.put("status", task.getStatus().name());
+        payload.put("medicalOrderId", task.getMedicalOrderId());
+        payload.put("visitCaseId", task.getVisitCaseId());
+        payload.put("registrationId", task.getRegistrationId());
+        payload.put("patientId", task.getPatientId());
+        payload.put("chargeBillId", task.getChargeBillId());
+        payload.put("paymentRecordId", task.getPaymentRecordId());
+        payload.put("itemId", task.getItemId());
+        payload.put("itemName", task.getItemName());
+        return payload;
     }
 
     private void publishTreatmentRecordCorrected(TreatmentTask task, TreatmentExecutionRecord oldRecord,

@@ -463,6 +463,15 @@ public class BillingApplicationService {
         bill.setRefundedAmount(BigDecimal.ZERO);
         bill.setStatus(ChargeBillStatus.UNPAID);
         bill.setSourceService(sourceService);
+        bill.setMedicalOrderId(request.medicalOrderId());
+        bill.setVisitCaseId(request.visitCaseId());
+        bill.setRegistrationId(request.registrationId());
+        bill.setItemId(request.itemId());
+        bill.setItemName(request.itemName());
+        bill.setDoctorStaffId(request.doctorStaffId());
+        bill.setDoctorProfileId(request.doctorProfileId());
+        bill.setDepartmentId(request.departmentId());
+        bill.setDepartmentName(request.departmentName());
         chargeBillRepository.save(bill);
 
         ChargeItem item = new ChargeItem();
@@ -590,14 +599,10 @@ public class BillingApplicationService {
     }
 
     private void publishChargeBillCreated(ChargeBill bill) {
+        Map<String, Object> payload = billPayload(bill);
+        payload.put("status", bill.getStatus().name());
         outboxEventPublisher.publish("ChargeBillCreatedEvent", "ChargeBill", bill.getId(), bill.getVersion(),
-                "billing.charge-bill.created.v1", bill.getBusinessType().name(), Map.of(
-                        "chargeBillId", bill.getId(),
-                        "businessType", bill.getBusinessType().name(),
-                        "businessId", bill.getBusinessId(),
-                        "patientId", bill.getPatientId(),
-                        "amount", bill.getTotalAmount(),
-                        "status", bill.getStatus().name()));
+                "billing.charge-bill.created.v1", bill.getBusinessType().name(), payload);
     }
 
     private void publishChargeBillCancelled(ChargeBill bill, String reason) {
@@ -612,16 +617,32 @@ public class BillingApplicationService {
     }
 
     private void publishPaymentSucceeded(ChargeBill bill, PaymentRecord payment) {
+        Map<String, Object> payload = billPayload(bill);
+        payload.put("paymentRecordId", payment.getId());
+        payload.put("amount", payment.getAmount());
+        payload.put("paymentNo", payment.getPaymentNo());
+        payload.put("paidAt", payment.getPaidAt().toString());
         outboxEventPublisher.publish("PaymentSucceededEvent", "PaymentRecord", payment.getId(), payment.getVersion(),
-                "billing.payment.succeeded.v1", bill.getBusinessType().name(), Map.of(
-                        "paymentRecordId", payment.getId(),
-                        "chargeBillId", bill.getId(),
-                        "businessType", bill.getBusinessType().name(),
-                        "businessId", bill.getBusinessId(),
-                        "patientId", bill.getPatientId(),
-                        "amount", payment.getAmount(),
-                        "paymentNo", payment.getPaymentNo(),
-                        "paidAt", payment.getPaidAt().toString()));
+                "billing.payment.succeeded.v1", bill.getBusinessType().name(), payload);
+    }
+
+    private Map<String, Object> billPayload(ChargeBill bill) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("chargeBillId", bill.getId());
+        payload.put("businessType", bill.getBusinessType().name());
+        payload.put("businessId", bill.getBusinessId());
+        payload.put("patientId", bill.getPatientId());
+        payload.put("amount", bill.getTotalAmount());
+        payload.put("medicalOrderId", bill.getMedicalOrderId());
+        payload.put("visitCaseId", bill.getVisitCaseId());
+        payload.put("registrationId", bill.getRegistrationId());
+        payload.put("itemId", bill.getItemId());
+        payload.put("itemName", bill.getItemName());
+        payload.put("doctorStaffId", bill.getDoctorStaffId());
+        payload.put("doctorProfileId", bill.getDoctorProfileId());
+        payload.put("departmentId", bill.getDepartmentId());
+        payload.put("departmentName", bill.getDepartmentName());
+        return payload;
     }
 
     private void publishRefund(String eventType, String routingKey, RefundRecord refund, ChargeBill bill) {

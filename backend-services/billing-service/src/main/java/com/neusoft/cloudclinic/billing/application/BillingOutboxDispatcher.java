@@ -2,13 +2,20 @@ package com.neusoft.cloudclinic.billing.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.billing.dto.ApplyMedicalTechPaymentSucceededCommand;
+import com.neusoft.cloudclinic.billing.dto.ApplyPrescriptionPaymentSucceededCommand;
 import com.neusoft.cloudclinic.billing.dto.ApplyRegistrationPaymentSucceededCommand;
+import com.neusoft.cloudclinic.billing.dto.ApplyTreatmentPaymentSucceededCommand;
+import com.neusoft.cloudclinic.billing.infrastructure.medicaltech.MedicalTechServiceClient;
+import com.neusoft.cloudclinic.billing.infrastructure.prescription.PrescriptionServiceClient;
 import com.neusoft.cloudclinic.billing.infrastructure.registration.RegistrationServiceClient;
+import com.neusoft.cloudclinic.billing.infrastructure.treatment.TreatmentServiceClient;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.domain.OutboxEvent;
 import com.neusoft.cloudclinic.common.domain.OutboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.repository.OutboxEventRepository;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.stereotype.Service;
@@ -20,12 +27,19 @@ public class BillingOutboxDispatcher {
     private final OutboxEventRepository outboxEventRepository;
     private final ObjectMapper objectMapper;
     private final RegistrationServiceClient registrationServiceClient;
+    private final MedicalTechServiceClient medicalTechServiceClient;
+    private final TreatmentServiceClient treatmentServiceClient;
+    private final PrescriptionServiceClient prescriptionServiceClient;
 
     public BillingOutboxDispatcher(OutboxEventRepository outboxEventRepository, ObjectMapper objectMapper,
-            RegistrationServiceClient registrationServiceClient) {
+            RegistrationServiceClient registrationServiceClient, MedicalTechServiceClient medicalTechServiceClient,
+            TreatmentServiceClient treatmentServiceClient, PrescriptionServiceClient prescriptionServiceClient) {
         this.outboxEventRepository = outboxEventRepository;
         this.objectMapper = objectMapper;
         this.registrationServiceClient = registrationServiceClient;
+        this.medicalTechServiceClient = medicalTechServiceClient;
+        this.treatmentServiceClient = treatmentServiceClient;
+        this.prescriptionServiceClient = prescriptionServiceClient;
     }
 
     @Transactional
@@ -59,18 +73,87 @@ public class BillingOutboxDispatcher {
             return false;
         }
         JsonNode envelope = readJson(event.getPayloadJson());
-        return "REGISTRATION".equals(text(envelope.path("payload"), "businessType"));
+        return switch (text(envelope.path("payload"), "businessType")) {
+            case "REGISTRATION", "EXAMINATION", "LAB_TEST", "TREATMENT", "PRESCRIPTION" -> true;
+            default -> false;
+        };
     }
 
     private void dispatchPaymentSucceeded(OutboxEvent event) {
         JsonNode envelope = readJson(event.getPayloadJson());
         JsonNode payload = envelope.path("payload");
+        String businessType = text(payload, "businessType");
+        String eventId = text(envelope, "eventId");
+        String traceId = coalesce(text(envelope, "traceId"), text(payload, "traceId"));
+        if ("REGISTRATION".equals(businessType)) {
+            dispatchRegistrationPaymentSucceeded(payload, eventId, traceId);
+            return;
+        }
+        if ("EXAMINATION".equals(businessType) || "LAB_TEST".equals(businessType)) {
+            medicalTechServiceClient.applyPaymentSucceeded(new ApplyMedicalTechPaymentSucceededCommand(
+                    eventId,
+                    longValue(payload, "paymentRecordId"),
+                    longValue(payload, "chargeBillId"),
+                    businessType,
+                    longValue(payload, "businessId"),
+                    longValue(payload, "patientId"),
+                    nullableLong(payload, "medicalOrderId"),
+                    nullableLong(payload, "visitCaseId"),
+                    nullableLong(payload, "registrationId"),
+                    nullableLong(payload, "itemId"),
+                    text(payload, "itemName"),
+                    nullableLong(payload, "doctorStaffId"),
+                    nullableLong(payload, "doctorProfileId"),
+                    nullableLong(payload, "departmentId"),
+                    text(payload, "departmentName"),
+                    decimalValue(payload, "amount"),
+                    dateTime(payload, "paidAt"),
+                    traceId));
+            return;
+        }
+        if ("TREATMENT".equals(businessType)) {
+            treatmentServiceClient.applyPaymentSucceeded(new ApplyTreatmentPaymentSucceededCommand(
+                    eventId,
+                    longValue(payload, "paymentRecordId"),
+                    longValue(payload, "chargeBillId"),
+                    businessType,
+                    longValue(payload, "businessId"),
+                    longValue(payload, "patientId"),
+                    nullableLong(payload, "medicalOrderId"),
+                    nullableLong(payload, "visitCaseId"),
+                    nullableLong(payload, "registrationId"),
+                    nullableLong(payload, "itemId"),
+                    text(payload, "itemName"),
+                    nullableLong(payload, "doctorStaffId"),
+                    nullableLong(payload, "doctorProfileId"),
+                    nullableLong(payload, "departmentId"),
+                    text(payload, "departmentName"),
+                    decimalValue(payload, "amount"),
+                    dateTime(payload, "paidAt"),
+                    traceId));
+            return;
+        }
+        if ("PRESCRIPTION".equals(businessType)) {
+            prescriptionServiceClient.applyPaymentSucceeded(new ApplyPrescriptionPaymentSucceededCommand(
+                    eventId,
+                    longValue(payload, "paymentRecordId"),
+                    longValue(payload, "chargeBillId"),
+                    businessType,
+                    longValue(payload, "businessId"),
+                    longValue(payload, "patientId"),
+                    decimalValue(payload, "amount"),
+                    dateTime(payload, "paidAt"),
+                    traceId));
+        }
+    }
+
+    private void dispatchRegistrationPaymentSucceeded(JsonNode payload, String eventId, String traceId) {
         registrationServiceClient.applyPaymentSucceeded(new ApplyRegistrationPaymentSucceededCommand(
-                text(envelope, "eventId"),
+                eventId,
                 longValue(payload, "businessId"),
                 longValue(payload, "chargeBillId"),
                 longValue(payload, "paymentRecordId"),
-                coalesce(text(envelope, "traceId"), text(payload, "traceId"))));
+                traceId));
     }
 
     private JsonNode readJson(String json) {
@@ -91,9 +174,17 @@ public class BillingOutboxDispatcher {
     }
 
     private Long longValue(JsonNode node, String field) {
+        Long value = nullableLong(node, field);
+        if (value == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "missing outbox payload field: " + field);
+        }
+        return value;
+    }
+
+    private Long nullableLong(JsonNode node, String field) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull()) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "missing outbox payload field: " + field);
+            return null;
         }
         if (value.isNumber()) {
             return value.asLong();
@@ -103,5 +194,25 @@ public class BillingOutboxDispatcher {
         } catch (NumberFormatException e) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "invalid outbox payload field: " + field);
         }
+    }
+
+    private BigDecimal decimalValue(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (value.isNumber()) {
+            return value.decimalValue();
+        }
+        try {
+            return new BigDecimal(value.asText());
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "invalid outbox payload field: " + field);
+        }
+    }
+
+    private LocalDateTime dateTime(JsonNode node, String field) {
+        String value = text(node, field);
+        return value == null || value.isBlank() ? null : LocalDateTime.parse(value);
     }
 }

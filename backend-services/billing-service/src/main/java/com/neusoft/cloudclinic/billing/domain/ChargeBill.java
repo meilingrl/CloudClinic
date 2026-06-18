@@ -54,6 +54,33 @@ public class ChargeBill extends BaseEntity {
     @Column(name = "source_service", length = 64)
     private String sourceService;
 
+    @Column(name = "medical_order_id")
+    private Long medicalOrderId;
+
+    @Column(name = "visit_case_id")
+    private Long visitCaseId;
+
+    @Column(name = "registration_id")
+    private Long registrationId;
+
+    @Column(name = "item_id")
+    private Long itemId;
+
+    @Column(name = "item_name", length = 256)
+    private String itemName;
+
+    @Column(name = "doctor_staff_id")
+    private Long doctorStaffId;
+
+    @Column(name = "doctor_profile_id")
+    private Long doctorProfileId;
+
+    @Column(name = "department_id")
+    private Long departmentId;
+
+    @Column(name = "department_name", length = 128)
+    private String departmentName;
+
     public String getBillNo() {
         return billNo;
     }
@@ -132,5 +159,77 @@ public class ChargeBill extends BaseEntity {
 
     public void setSourceService(String sourceService) {
         this.sourceService = sourceService;
+    }
+
+    public Long getMedicalOrderId() {
+        return medicalOrderId;
+    }
+
+    public void setMedicalOrderId(Long medicalOrderId) {
+        this.medicalOrderId = medicalOrderId;
+    }
+
+    public Long getVisitCaseId() {
+        return visitCaseId;
+    }
+
+    public void setVisitCaseId(Long visitCaseId) {
+        this.visitCaseId = visitCaseId;
+    }
+
+    public Long getRegistrationId() {
+        return registrationId;
+    }
+
+    public void setRegistrationId(Long registrationId) {
+        this.registrationId = registrationId;
+    }
+
+    public Long getItemId() {
+        return itemId;
+    }
+
+    public void setItemId(Long itemId) {
+        this.itemId = itemId;
+    }
+
+    public String getItemName() {
+        return itemName;
+    }
+
+    public void setItemName(String itemName) {
+        this.itemName = itemName;
+    }
+
+    public Long getDoctorStaffId() {
+        return doctorStaffId;
+    }
+
+    public void setDoctorStaffId(Long doctorStaffId) {
+        this.doctorStaffId = doctorStaffId;
+    }
+
+    public Long getDoctorProfileId() {
+        return doctorProfileId;
+    }
+
+    public void setDoctorProfileId(Long doctorProfileId) {
+        this.doctorProfileId = doctorProfileId;
+    }
+
+    public Long getDepartmentId() {
+        return departmentId;
+    }
+
+    public void setDepartmentId(Long departmentId) {
+        this.departmentId = departmentId;
+    }
+
+    public String getDepartmentName() {
+        return departmentName;
+    }
+
+    public void setDepartmentName(String departmentName) {
+        this.departmentName = departmentName;
     }
 }

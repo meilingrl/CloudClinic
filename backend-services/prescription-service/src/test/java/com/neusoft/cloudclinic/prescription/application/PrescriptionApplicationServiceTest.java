@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.prescription.domain.Prescription;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionAiReviewRecord;
@@ -44,10 +45,11 @@ class PrescriptionApplicationServiceTest {
     private final PrescriptionItemRepository itemRepository = mock(PrescriptionItemRepository.class);
     private final PrescriptionAiReviewRecordRepository aiReviewRecordRepository = mock(PrescriptionAiReviewRecordRepository.class);
     private final PrescriptionPaymentReadModelRepository paymentReadModelRepository = mock(PrescriptionPaymentReadModelRepository.class);
+    private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final PrescriptionOutboxEventPublisher outboxEventPublisher = mock(PrescriptionOutboxEventPublisher.class);
     private final PrescriptionApplicationService service = new PrescriptionApplicationService(
             prescriptionRepository, itemRepository, aiReviewRecordRepository, paymentReadModelRepository,
-            outboxEventPublisher);
+            inboxEventRepository, outboxEventPublisher);
 
     @Test
     void createDraftPersistsItemsAndTotals() {
@@ -201,7 +203,7 @@ class PrescriptionApplicationServiceTest {
         when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.of(payment));
 
         var paid = service.applyPaymentSucceeded(new ApplyPaymentSucceededEventRequest("evt", 820101L, 810101L,
-                "PRESCRIPTION", 101L, 1001L, new BigDecimal("28.00"), LocalDateTime.now()));
+                "PRESCRIPTION", 101L, 1001L, new BigDecimal("28.00"), LocalDateTime.now(), "trace-rx"));
 
         assertThat(paid.status()).isEqualTo(PrescriptionStatus.PAID);
         assertThat(payment.getPaymentStatus()).isEqualTo(PrescriptionPaymentStatus.PAID);
@@ -212,7 +214,7 @@ class PrescriptionApplicationServiceTest {
     @Test
     void applyPaymentSucceededRejectsWrongBusinessType() {
         assertThatThrownBy(() -> service.applyPaymentSucceeded(new ApplyPaymentSucceededEventRequest("evt", 820101L,
-                810101L, "TREATMENT", 101L, 1001L, BigDecimal.TEN, LocalDateTime.now())))
+                810101L, "TREATMENT", 101L, 1001L, BigDecimal.TEN, LocalDateTime.now(), "trace-rx")))
                 .isInstanceOf(BusinessException.class);
     }
 

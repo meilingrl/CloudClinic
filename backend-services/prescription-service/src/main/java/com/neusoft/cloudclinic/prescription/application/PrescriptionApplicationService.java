@@ -1,7 +1,10 @@
 package com.neusoft.cloudclinic.prescription.application;
 
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.domain.InboxEvent;
+import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.prescription.domain.Prescription;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionAiReviewRecord;
@@ -42,17 +45,20 @@ public class PrescriptionApplicationService {
     private final PrescriptionItemRepository itemRepository;
     private final PrescriptionAiReviewRecordRepository aiReviewRecordRepository;
     private final PrescriptionPaymentReadModelRepository paymentReadModelRepository;
+    private final InboxEventRepository inboxEventRepository;
     private final PrescriptionOutboxEventPublisher outboxEventPublisher;
 
     public PrescriptionApplicationService(PrescriptionRepository prescriptionRepository,
             PrescriptionItemRepository itemRepository,
             PrescriptionAiReviewRecordRepository aiReviewRecordRepository,
             PrescriptionPaymentReadModelRepository paymentReadModelRepository,
+            InboxEventRepository inboxEventRepository,
             PrescriptionOutboxEventPublisher outboxEventPublisher) {
         this.prescriptionRepository = prescriptionRepository;
         this.itemRepository = itemRepository;
         this.aiReviewRecordRepository = aiReviewRecordRepository;
         this.paymentReadModelRepository = paymentReadModelRepository;
+        this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
     }
 
@@ -166,6 +172,7 @@ public class PrescriptionApplicationService {
         if (!BUSINESS_TYPE.equals(request.businessType())) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported prescription payment type");
         }
+        recordInboxIfNew(request.eventId(), request.businessId(), request.traceId());
         Prescription prescription = requirePrescription(request.businessId());
         if (prescription.getStatus() == PrescriptionStatus.PAID) {
             return toResponse(prescription, items(prescription.getId()));
@@ -187,6 +194,25 @@ public class PrescriptionApplicationService {
         prescription.setPaidAt(payment.getPaidAt());
         publishPrescriptionPaid(prescription, payment, items(prescription.getId()));
         return toResponse(prescription, items(prescription.getId()));
+    }
+
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+        if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
+            return;
+        }
+        InboxEvent inbox = new InboxEvent();
+        inbox.setEventId(eventId);
+        inbox.setEventType("PaymentSucceededEvent");
+        inbox.setHandlerName("prescription.apply-payment-succeeded");
+        inbox.setSourceService("billing-service");
+        inbox.setAggregateId(String.valueOf(aggregateId));
+        inbox.setAggregateVersion(1);
+        inbox.setStatus(InboxStatus.PROCESSED);
+        inbox.setRetryCount(0);
+        inbox.setProcessedAt(LocalDateTime.now());
+        inbox.setTraceId(traceId);
+        inbox.setManualSkip(false);
+        inboxEventRepository.save(inbox);
     }
 
     private PrescriptionAiReviewRecord createAiReviewRecord(Prescription prescription) {

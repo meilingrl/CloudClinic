@@ -1,0 +1,9 @@
+ALTER TABLE charge_bill ADD COLUMN medical_order_id BIGINT;
+ALTER TABLE charge_bill ADD COLUMN visit_case_id BIGINT;
+ALTER TABLE charge_bill ADD COLUMN registration_id BIGINT;
+ALTER TABLE charge_bill ADD COLUMN item_id BIGINT;
+ALTER TABLE charge_bill ADD COLUMN item_name VARCHAR(256);
+ALTER TABLE charge_bill ADD COLUMN doctor_staff_id BIGINT;
+ALTER TABLE charge_bill ADD COLUMN doctor_profile_id BIGINT;
+ALTER TABLE charge_bill ADD COLUMN department_id BIGINT;
+ALTER TABLE charge_bill ADD COLUMN department_name VARCHAR(128);

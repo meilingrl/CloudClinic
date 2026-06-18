@@ -12,6 +12,14 @@ public record CreateChargeBillRequest(
         @NotNull Long patientId,
         @NotNull @DecimalMin("0.01") BigDecimal amount,
         @NotBlank String itemName,
+        Long medicalOrderId,
+        Long visitCaseId,
+        Long registrationId,
+        Long itemId,
+        Long doctorStaffId,
+        Long doctorProfileId,
+        Long departmentId,
+        String departmentName,
         String idempotencyKey
 ) {
 }

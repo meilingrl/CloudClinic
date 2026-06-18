@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.neusoft.cloudclinic.common.exception.BusinessException;
+import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseItem;
 import com.neusoft.cloudclinic.pharmacy.domain.DispenseOrder;
@@ -39,9 +40,10 @@ class PharmacyApplicationServiceTest {
     private final DispenseOrderRepository orderRepository = mock(DispenseOrderRepository.class);
     private final DispenseItemRepository itemRepository = mock(DispenseItemRepository.class);
     private final PharmacyReturnRecordRepository returnRecordRepository = mock(PharmacyReturnRecordRepository.class);
+    private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final PharmacyOutboxEventPublisher outboxEventPublisher = mock(PharmacyOutboxEventPublisher.class);
     private final PharmacyApplicationService service = new PharmacyApplicationService(
-            orderRepository, itemRepository, returnRecordRepository, outboxEventPublisher);
+            orderRepository, itemRepository, returnRecordRepository, inboxEventRepository, outboxEventPublisher);
 
     @Test
     void applyPrescriptionPaidCreatesWaitingOrderIdempotently() {
@@ -165,7 +167,7 @@ class PharmacyApplicationServiceTest {
         return new ApplyPrescriptionPaidEventRequest("evt-1", 101L, "RX101", 90011L, 80001L, 70001L,
                 1001L, 301L, 12L, 810101L, 820101L, new BigDecimal("28.00"), LocalDateTime.now(),
                 List.of(new DispenseItemRequest(6101L, "阿莫西林胶囊", "0.5g", "口服", "每日三次",
-                        3, 2, new BigDecimal("14.00"), null, "饭后服用")));
+                        3, 2, new BigDecimal("14.00"), null, "饭后服用")), "trace-rx-paid");
     }
 
     private DispenseOrder order(Long id, DispenseStatus status) {
