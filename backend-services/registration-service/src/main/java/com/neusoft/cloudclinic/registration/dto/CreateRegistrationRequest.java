@@ -10,14 +10,14 @@ import java.time.LocalDate;
 
 public record CreateRegistrationRequest(
         Long preConsultationSessionId,
-        Long scheduleId,
-        @NotNull Long departmentId,
-        @NotBlank String departmentName,
-        @NotNull Long doctorProfileId,
+        @NotNull Long scheduleId,
+        Long departmentId,
+        String departmentName,
+        Long doctorProfileId,
         Long doctorStaffId,
-        @NotBlank String doctorName,
+        String doctorName,
         String doctorTitle,
-        @NotNull @FutureOrPresent LocalDate appointmentDate,
-        @NotBlank String timeSlot,
-        @NotNull @DecimalMin("0.00") BigDecimal registrationFee) {
+        LocalDate appointmentDate,
+        String timeSlot,
+        BigDecimal registrationFee) {
 }

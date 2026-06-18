@@ -28,6 +28,12 @@ public class RestClientConfig {
         return restClient(properties.getBaseUrl(), objectMapper);
     }
 
+    @Bean
+    @Qualifier("catalogRestClient")
+    public RestClient catalogRestClient(CatalogClientProperties properties, ObjectMapper objectMapper) {
+        return restClient(properties.getBaseUrl(), objectMapper);
+    }
+
     private RestClient restClient(String baseUrl, ObjectMapper objectMapper) {
         return RestClient.builder()
                 .baseUrl(baseUrl)

@@ -71,6 +71,41 @@ class ScheduleApplicationServiceTest {
     }
 
     @Test
+    void reserveReturnsAvailableSnapshotAndReducesQuota() {
+        DoctorSchedule schedule = schedule(1L, ScheduleStatus.OPEN, 9);
+        Department department = department(10L, CatalogStatus.ENABLED);
+        DoctorProfile doctor = doctor(20L, 30L, true);
+        StaffProfile staff = staff(30L, StaffStatus.ACTIVE);
+
+        when(scheduleRepository.findWithLockById(1L)).thenReturn(Optional.of(schedule));
+        when(departmentRepository.findById(10L)).thenReturn(Optional.of(department));
+        when(doctorProfileRepository.findById(20L)).thenReturn(Optional.of(doctor));
+        when(staffProfileRepository.findById(30L)).thenReturn(Optional.of(staff));
+
+        var response = service.reserve(1L, request());
+
+        assertThat(response.reserved()).isTrue();
+        assertThat(response.unavailableReason()).isNull();
+        assertThat(response.schedule().remainingQuota()).isEqualTo(8);
+        assertThat(schedule.getRemainingQuota()).isEqualTo(8);
+        assertThat(response.schedule().doctorProfileId()).isEqualTo(20L);
+        assertThat(response.schedule().departmentName()).isEqualTo("内科");
+    }
+
+    @Test
+    void reserveReturnsUnavailableWithoutReducingQuota() {
+        DoctorSchedule schedule = schedule(1L, ScheduleStatus.OPEN, 0);
+        when(scheduleRepository.findWithLockById(1L)).thenReturn(Optional.of(schedule));
+
+        var response = service.reserve(1L, request());
+
+        assertThat(response.reserved()).isFalse();
+        assertThat(response.unavailableReason()).isEqualTo("剩余号源不足");
+        assertThat(response.schedule().remainingQuota()).isZero();
+        assertThat(schedule.getRemainingQuota()).isZero();
+    }
+
+    @Test
     void reservePreviewReturnsUnavailableForClosedOrExhaustedSchedule() {
         DoctorSchedule closed = schedule(1L, ScheduleStatus.SUSPENDED, 9);
         when(scheduleRepository.findById(1L)).thenReturn(Optional.of(closed));

@@ -8,9 +8,12 @@ import com.neusoft.cloudclinic.registration.domain.Registration;
 import com.neusoft.cloudclinic.registration.domain.RegistrationPaymentStatus;
 import com.neusoft.cloudclinic.registration.domain.RegistrationStatus;
 import com.neusoft.cloudclinic.registration.dto.ApplyPaymentSucceededRequest;
+import com.neusoft.cloudclinic.registration.dto.CatalogScheduleSnapshot;
 import com.neusoft.cloudclinic.registration.dto.CreateChargeBillResult;
 import com.neusoft.cloudclinic.registration.dto.CreateRegistrationRequest;
+import com.neusoft.cloudclinic.registration.dto.ReserveCatalogScheduleResult;
 import com.neusoft.cloudclinic.registration.infrastructure.billing.BillingServiceClient;
+import com.neusoft.cloudclinic.registration.infrastructure.catalog.CatalogServiceClient;
 import com.neusoft.cloudclinic.registration.infrastructure.patient.PatientServiceClient;
 import com.neusoft.cloudclinic.registration.repository.QueueTicketRepository;
 import com.neusoft.cloudclinic.registration.repository.RegistrationRepository;
@@ -39,13 +42,17 @@ class RegistrationApplicationServiceTest {
     private final RegistrationRepository registrationRepository = mock(RegistrationRepository.class);
     private final QueueTicketRepository queueTicketRepository = mock(QueueTicketRepository.class);
     private final BillingServiceClient billingServiceClient = mock(BillingServiceClient.class);
+    private final CatalogServiceClient catalogServiceClient = mock(CatalogServiceClient.class);
     private final PatientServiceClient patientServiceClient = mock(PatientServiceClient.class);
     private final RegistrationOutboxEventPublisher outboxEventPublisher = mock(RegistrationOutboxEventPublisher.class);
     private final RegistrationApplicationService service = new RegistrationApplicationService(registrationRepository,
-            queueTicketRepository, billingServiceClient, patientServiceClient, outboxEventPublisher);
+            queueTicketRepository, billingServiceClient, catalogServiceClient, patientServiceClient,
+            outboxEventPublisher);
 
     @Test
     void createCreatesBillAndBindsPreConsultation() {
+        when(catalogServiceClient.reserveSchedule(eq(2L), any(), eq(null)))
+                .thenReturn(new ReserveCatalogScheduleResult(true, null, catalogSchedule()));
         when(registrationRepository.save(any(Registration.class))).thenAnswer(invocation -> {
             Registration registration = invocation.getArgument(0);
             ReflectionTestUtils.setField(registration, "id", 10L);
@@ -60,9 +67,32 @@ class RegistrationApplicationServiceTest {
         assertThat(response.status()).isEqualTo(RegistrationStatus.WAITING_PAYMENT);
         assertThat(response.paymentStatus()).isEqualTo(RegistrationPaymentStatus.UNPAID);
         assertThat(response.chargeBillId()).isEqualTo(99L);
+        ArgumentCaptor<Registration> registrationCaptor = ArgumentCaptor.forClass(Registration.class);
+        verify(registrationRepository).save(registrationCaptor.capture());
+        assertThat(registrationCaptor.getValue().getDepartmentId()).isEqualTo(11L);
+        assertThat(registrationCaptor.getValue().getDepartmentName()).isEqualTo("真实内科");
+        assertThat(registrationCaptor.getValue().getDoctorProfileId()).isEqualTo(31L);
+        assertThat(registrationCaptor.getValue().getDoctorStaffId()).isEqualTo(41L);
+        assertThat(registrationCaptor.getValue().getDoctorName()).isEqualTo("真实医生");
+        assertThat(registrationCaptor.getValue().getAppointmentDate()).isEqualTo(LocalDate.now().plusDays(1));
+        assertThat(registrationCaptor.getValue().getTimeSlot()).isEqualTo("MORNING");
+        assertThat(registrationCaptor.getValue().getRegistrationFee()).isEqualByComparingTo("35.00");
         verify(patientServiceClient).bindPreConsultationToRegistration(5L, 10L, null);
         verify(outboxEventPublisher).publish(eq("RegistrationCreatedEvent"), eq("Registration"), eq(10L),
                 any(), eq("registration.created.v1"), any());
+    }
+
+    @Test
+    void createRejectsUnavailableCatalogScheduleBeforeSavingRegistration() {
+        when(catalogServiceClient.reserveSchedule(eq(2L), any(), eq(null)))
+                .thenReturn(new ReserveCatalogScheduleResult(false, "剩余号源不足", null));
+
+        assertThatThrownBy(() -> service.create(patientUser(), createRequest()))
+                .isInstanceOf(BusinessException.class);
+
+        verify(registrationRepository, never()).save(any());
+        verify(billingServiceClient, never()).createRegistrationBill(any(), any());
+        verify(patientServiceClient, never()).bindPreConsultationToRegistration(any(), any(), any());
     }
 
     @Test
@@ -153,6 +183,11 @@ class RegistrationApplicationServiceTest {
     private CreateRegistrationRequest createRequest() {
         return new CreateRegistrationRequest(5L, 2L, 1L, "全科门诊", 3L, 4L,
                 "王医生", "主任医师", LocalDate.now(), "上午", BigDecimal.valueOf(20));
+    }
+
+    private CatalogScheduleSnapshot catalogSchedule() {
+        return new CatalogScheduleSnapshot(2L, 31L, 41L, "真实医生", 11L, "真实内科",
+                LocalDate.now().plusDays(1), "MORNING", 30, 8, new BigDecimal("35.00"), "OPEN", 6L);
     }
 
     private Registration paidTargetRegistration() {

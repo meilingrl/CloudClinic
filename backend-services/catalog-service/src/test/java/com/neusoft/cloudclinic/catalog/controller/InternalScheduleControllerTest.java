@@ -2,6 +2,7 @@ package com.neusoft.cloudclinic.catalog.controller;
 
 import com.neusoft.cloudclinic.catalog.application.ScheduleApplicationService;
 import com.neusoft.cloudclinic.catalog.dto.ReservePreviewResponse;
+import com.neusoft.cloudclinic.catalog.dto.ReserveScheduleResponse;
 import com.neusoft.cloudclinic.catalog.security.ServiceTokenGuard;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
@@ -46,6 +47,26 @@ class InternalScheduleControllerTest {
                 .andExpect(jsonPath("$.data.available").value(true));
 
         verify(serviceTokenGuard).requireScope("Bearer service-token", "catalog.schedule.reserve-preview");
+    }
+
+    @Test
+    void reserveUsesServiceTokenGuardAndReturnsReservedResult() throws Exception {
+        Claims claims = mock(Claims.class);
+        when(serviceTokenGuard.requireScope("Bearer service-token", "catalog.schedule.reserve"))
+                .thenReturn(claims);
+        when(applicationService.reserve(org.mockito.ArgumentMatchers.eq(1L),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new ReserveScheduleResponse(true, null, null, null, null));
+
+        mockMvc.perform(post("/api/internal/catalog/schedules/1/reserve")
+                        .header("Authorization", "Bearer service-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"patientId\":100,\"tenant\":\"default\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("SUCCESS"))
+                .andExpect(jsonPath("$.data.reserved").value(true));
+
+        verify(serviceTokenGuard).requireScope("Bearer service-token", "catalog.schedule.reserve");
     }
 
     @Test

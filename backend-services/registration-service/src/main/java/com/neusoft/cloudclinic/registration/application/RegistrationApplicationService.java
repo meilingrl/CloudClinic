@@ -9,12 +9,15 @@ import com.neusoft.cloudclinic.registration.domain.Registration;
 import com.neusoft.cloudclinic.registration.domain.RegistrationPaymentStatus;
 import com.neusoft.cloudclinic.registration.domain.RegistrationStatus;
 import com.neusoft.cloudclinic.registration.dto.ApplyPaymentSucceededRequest;
+import com.neusoft.cloudclinic.registration.dto.CatalogScheduleSnapshot;
 import com.neusoft.cloudclinic.registration.dto.CancelRegistrationRequest;
 import com.neusoft.cloudclinic.registration.dto.CreateChargeBillCommand;
 import com.neusoft.cloudclinic.registration.dto.CreateRegistrationRequest;
 import com.neusoft.cloudclinic.registration.dto.QueueTicketResponse;
+import com.neusoft.cloudclinic.registration.dto.ReserveCatalogScheduleCommand;
 import com.neusoft.cloudclinic.registration.dto.RegistrationResponse;
 import com.neusoft.cloudclinic.registration.infrastructure.billing.BillingServiceClient;
+import com.neusoft.cloudclinic.registration.infrastructure.catalog.CatalogServiceClient;
 import com.neusoft.cloudclinic.registration.infrastructure.patient.PatientServiceClient;
 import com.neusoft.cloudclinic.registration.repository.QueueTicketRepository;
 import com.neusoft.cloudclinic.registration.repository.RegistrationRepository;
@@ -33,15 +36,18 @@ public class RegistrationApplicationService {
     private final RegistrationRepository registrationRepository;
     private final QueueTicketRepository queueTicketRepository;
     private final BillingServiceClient billingServiceClient;
+    private final CatalogServiceClient catalogServiceClient;
     private final PatientServiceClient patientServiceClient;
     private final RegistrationOutboxEventPublisher outboxEventPublisher;
 
     public RegistrationApplicationService(RegistrationRepository registrationRepository,
             QueueTicketRepository queueTicketRepository, BillingServiceClient billingServiceClient,
-            PatientServiceClient patientServiceClient, RegistrationOutboxEventPublisher outboxEventPublisher) {
+            CatalogServiceClient catalogServiceClient, PatientServiceClient patientServiceClient,
+            RegistrationOutboxEventPublisher outboxEventPublisher) {
         this.registrationRepository = registrationRepository;
         this.queueTicketRepository = queueTicketRepository;
         this.billingServiceClient = billingServiceClient;
+        this.catalogServiceClient = catalogServiceClient;
         this.patientServiceClient = patientServiceClient;
         this.outboxEventPublisher = outboxEventPublisher;
     }
@@ -49,20 +55,26 @@ public class RegistrationApplicationService {
     @Transactional
     public RegistrationResponse create(CurrentUserInfo currentUser, CreateRegistrationRequest request) {
         Long patientId = requirePatientId(currentUser);
+        var reserveResult = catalogServiceClient.reserveSchedule(request.scheduleId(),
+                new ReserveCatalogScheduleCommand(patientId, null, currentUser.getTenant()), null);
+        if (!Boolean.TRUE.equals(reserveResult.reserved()) || reserveResult.schedule() == null) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, reserveResult.unavailableReason());
+        }
+        CatalogScheduleSnapshot schedule = reserveResult.schedule();
         Registration registration = new Registration();
         registration.setRegistrationNo("REG" + UUID.randomUUID().toString().replace("-", "").substring(0, 20));
         registration.setPatientId(patientId);
         registration.setPreConsultationSessionId(request.preConsultationSessionId());
-        registration.setScheduleId(request.scheduleId());
-        registration.setDepartmentId(request.departmentId());
-        registration.setDepartmentName(request.departmentName());
-        registration.setDoctorProfileId(request.doctorProfileId());
-        registration.setDoctorStaffId(request.doctorStaffId());
-        registration.setDoctorName(request.doctorName());
+        registration.setScheduleId(schedule.scheduleId());
+        registration.setDepartmentId(schedule.departmentId());
+        registration.setDepartmentName(schedule.departmentName());
+        registration.setDoctorProfileId(schedule.doctorProfileId());
+        registration.setDoctorStaffId(schedule.staffId());
+        registration.setDoctorName(schedule.doctorName());
         registration.setDoctorTitle(request.doctorTitle());
-        registration.setAppointmentDate(request.appointmentDate());
-        registration.setTimeSlot(request.timeSlot());
-        registration.setRegistrationFee(request.registrationFee());
+        registration.setAppointmentDate(schedule.scheduleDate());
+        registration.setTimeSlot(schedule.timeSlot());
+        registration.setRegistrationFee(schedule.registrationFee());
         registration.setStatus(RegistrationStatus.WAIT_PAY_BILL_PENDING);
         registration.setPaymentStatus(RegistrationPaymentStatus.UNPAID);
         registrationRepository.save(registration);
@@ -299,6 +311,8 @@ public class RegistrationApplicationService {
         payload.put("doctorName", registration.getDoctorName());
         payload.put("appointmentDate", registration.getAppointmentDate() == null
                 ? null : registration.getAppointmentDate().toString());
+        payload.put("timeSlot", registration.getTimeSlot());
+        payload.put("registrationFee", registration.getRegistrationFee());
         payload.put("chargeBillId", registration.getChargeBillId());
         payload.put("queueTicketId", registration.getQueueTicketId());
         payload.put("status", registration.getStatus().name());

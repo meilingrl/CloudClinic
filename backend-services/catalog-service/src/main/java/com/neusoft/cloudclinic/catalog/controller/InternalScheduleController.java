@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.catalog.controller;
 import com.neusoft.cloudclinic.catalog.application.ScheduleApplicationService;
 import com.neusoft.cloudclinic.catalog.dto.ReservePreviewRequest;
 import com.neusoft.cloudclinic.catalog.dto.ReservePreviewResponse;
+import com.neusoft.cloudclinic.catalog.dto.ReserveScheduleResponse;
 import com.neusoft.cloudclinic.catalog.security.ServiceTokenGuard;
 import com.neusoft.cloudclinic.common.api.Result;
 import jakarta.validation.Valid;
@@ -33,5 +34,13 @@ public class InternalScheduleController {
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
         serviceTokenGuard.requireScope(authorization, "catalog.schedule.reserve-preview");
         return Result.success(applicationService.reservePreview(id, request));
+    }
+
+    @PostMapping("/{id}/reserve")
+    public Result<ReserveScheduleResponse> reserve(@PathVariable Long id,
+            @RequestBody @Valid ReservePreviewRequest request,
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        serviceTokenGuard.requireScope(authorization, "catalog.schedule.reserve");
+        return Result.success(applicationService.reserve(id, request));
     }
 }

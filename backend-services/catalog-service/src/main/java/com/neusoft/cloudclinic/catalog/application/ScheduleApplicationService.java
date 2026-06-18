@@ -11,6 +11,7 @@ import com.neusoft.cloudclinic.catalog.dto.DepartmentResponse;
 import com.neusoft.cloudclinic.catalog.dto.DoctorSummaryResponse;
 import com.neusoft.cloudclinic.catalog.dto.ReservePreviewRequest;
 import com.neusoft.cloudclinic.catalog.dto.ReservePreviewResponse;
+import com.neusoft.cloudclinic.catalog.dto.ReserveScheduleResponse;
 import com.neusoft.cloudclinic.catalog.dto.ScheduleRequest;
 import com.neusoft.cloudclinic.catalog.dto.ScheduleSnapshotResponse;
 import com.neusoft.cloudclinic.catalog.repository.DepartmentRepository;
@@ -112,17 +113,27 @@ public class ScheduleApplicationService {
         if (schedule == null) {
             return new ReservePreviewResponse(false, "排班不存在", null, null, null);
         }
-        Department department = departmentRepository.findById(schedule.getDepartmentId()).orElse(null);
-        DoctorProfile doctor = doctorProfileRepository.findById(schedule.getDoctorProfileId()).orElse(null);
-        StaffProfile staff = doctor == null ? null : staffProfileRepository.findById(doctor.getStaffId()).orElse(null);
-
-        String reason = unavailableReason(schedule, department, doctor, staff);
-        DepartmentResponse departmentResponse = department == null ? null : CatalogMappingSupport.toDepartmentResponse(department);
-        DoctorSummaryResponse doctorResponse = doctor == null || staff == null
-                ? null
-                : CatalogMappingSupport.toDoctorSummary(doctor, staff, List.of(CatalogMappingSupport.toScheduleResponse(schedule)));
+        ReservationFacts facts = reservationFacts(schedule);
+        String reason = unavailableReason(schedule, facts.department(), facts.doctor(), facts.staff());
         return new ReservePreviewResponse(reason == null, reason,
-                CatalogMappingSupport.toScheduleResponse(schedule), departmentResponse, doctorResponse);
+                CatalogMappingSupport.toScheduleResponse(schedule), facts.departmentResponse(), facts.doctorResponse(schedule));
+    }
+
+    @Transactional
+    public ReserveScheduleResponse reserve(Long scheduleId, ReservePreviewRequest request) {
+        DoctorSchedule schedule = scheduleRepository.findWithLockById(scheduleId).orElse(null);
+        if (schedule == null) {
+            return new ReserveScheduleResponse(false, "排班不存在", null, null, null);
+        }
+        ReservationFacts facts = reservationFacts(schedule);
+        String reason = unavailableReason(schedule, facts.department(), facts.doctor(), facts.staff());
+        if (reason != null) {
+            return new ReserveScheduleResponse(false, reason,
+                    CatalogMappingSupport.toScheduleResponse(schedule), facts.departmentResponse(), facts.doctorResponse(schedule));
+        }
+        schedule.setRemainingQuota(schedule.getRemainingQuota() - 1);
+        return new ReserveScheduleResponse(true, null,
+                CatalogMappingSupport.toScheduleResponse(schedule), facts.departmentResponse(), facts.doctorResponse(schedule));
     }
 
     private String unavailableReason(DoctorSchedule schedule, Department department, DoctorProfile doctor, StaffProfile staff) {
@@ -139,6 +150,13 @@ public class ScheduleApplicationService {
             return "医生不可挂号";
         }
         return null;
+    }
+
+    private ReservationFacts reservationFacts(DoctorSchedule schedule) {
+        Department department = departmentRepository.findById(schedule.getDepartmentId()).orElse(null);
+        DoctorProfile doctor = doctorProfileRepository.findById(schedule.getDoctorProfileId()).orElse(null);
+        StaffProfile staff = doctor == null ? null : staffProfileRepository.findById(doctor.getStaffId()).orElse(null);
+        return new ReservationFacts(department, doctor, staff);
     }
 
     private void apply(DoctorSchedule schedule, ScheduleRequest request, DoctorProfile doctor,
@@ -187,6 +205,19 @@ public class ScheduleApplicationService {
         int remaining = remainingQuota == null ? totalQuota : remainingQuota;
         if (totalQuota == null || totalQuota < 0 || remaining < 0 || remaining > totalQuota) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT, "号源数量不合法");
+        }
+    }
+
+    private record ReservationFacts(Department department, DoctorProfile doctor, StaffProfile staff) {
+        DepartmentResponse departmentResponse() {
+            return department == null ? null : CatalogMappingSupport.toDepartmentResponse(department);
+        }
+
+        DoctorSummaryResponse doctorResponse(DoctorSchedule schedule) {
+            return doctor == null || staff == null
+                    ? null
+                    : CatalogMappingSupport.toDoctorSummary(doctor, staff,
+                            List.of(CatalogMappingSupport.toScheduleResponse(schedule)));
         }
     }
 }

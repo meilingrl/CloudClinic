@@ -32,6 +32,8 @@ cloudclinic:
   registration:
     billing:
       base-url: http://billing-service:8109
+    catalog:
+      base-url: http://catalog-service:8102
     patient:
       base-url: http://patient-service:8103
 

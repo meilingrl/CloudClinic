@@ -143,8 +143,9 @@
 结果：v16 已补齐 `PaymentSucceededEvent(REGISTRATION) -> RegistrationPaidEvent -> VisitCaseCreatedEvent` 的真实服务间推进。billing-service 新增 registration 内部客户端和 outbox dispatcher，仅对 `businessType=REGISTRATION` 的 `PaymentSucceededEvent` 派发支付成功事实；registration-service 幂等消费支付成功事件，创建候诊票并发布包含挂号、患者、医生、科室、账单、候诊票、支付记录和来源事件的 `RegistrationPaidEvent`；registration outbox 继续派发到 outpatient 内部接口；outpatient-service 幂等消费后创建 `VisitCase`，并发布包含 visit case、挂号、医生/科室快照、账单、候诊票、支付记录和来源事件的 `VisitCaseCreatedEvent`。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl billing-service,registration-service,outpatient-service -am test` 通过，覆盖 billing/registration/outpatient 及依赖模块；新增真实 H2 + Flyway + JPA/outbox 集成测试验证 registration 支付事件创建候诊票并写出 `RegistrationPaidEvent`、outpatient 挂号已支付事件创建 VisitCase 并写出 `VisitCaseCreatedEvent`，重复事件保持幂等；新增 `MockRestServiceServer` HTTP client 契约测试验证 service token、`X-Trace-Id`、`Idempotency-Key`、JSON 请求体和内部 URL。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
 
-### R18 NEW 挂号创建接入 catalog 排班号源事实
-任务：registration-service 创建挂号时以 `scheduleId` 调用 catalog 内部排班快照/预占接口生成医生、科室、日期、时段和挂号费快照；前端兼容字段不再作为领域事实。补充 catalog client 和挂号创建真实服务端事实测试。
+### R18 PASSED 挂号创建接入 catalog 排班号源事实
+结果：v17 已将挂号创建事实源切换到 catalog 排班号源。catalog-service 新增内部 `POST /api/internal/catalog/schedules/{id}/reserve` 预占接口，使用服务令牌 scope `catalog.schedule.reserve`，在事务内按排班锁定校验科室、医生、员工和剩余号源，成功后扣减 `remainingQuota` 并返回排班、科室、医生快照。registration-service 创建挂号时只以 `scheduleId`、患者和租户调用 catalog reserve，医生、科室、日期、时段和挂号费全部来自 catalog 快照；前端传入的兼容快照字段不再作为领域事实，catalog 返回不可预约时不落挂号、不创建收费单。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl catalog-service,registration-service -am test` 通过，覆盖 catalog reserve 应用服务、内部接口 service-token guard、JWT bypass、registration 创建服务和 catalog HTTP client 契约；新增 catalog H2 + JPA repository 集成测试验证预占扣减和无号不扣减（该测试禁用 Flyway，因为现有 catalog Flyway DDL 含 MySQL-only schema 语句），新增 registration H2 + Flyway + JPA/outbox 集成测试验证挂号、outbox payload 和 billing 命令均使用 catalog 事实且忽略伪造前端快照。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
 
 ### R19 NEW 门诊与队列读写入口接入角色和归属授权
 任务：outpatient 详情、初诊、诊断、AI 建议、医嘱确认以及 registration 队列叫号/过号/重叫/接诊/完成全部绑定 `@CurrentUser`，按患者本人、医生 profile/科室、护士/管理员角色校验。

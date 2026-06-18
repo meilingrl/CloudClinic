@@ -36,6 +36,7 @@ class CatalogJwtAuthenticationFilterTest {
         CatalogJwtAuthenticationFilter filter = new CatalogJwtAuthenticationFilter(jwtTokenProvider, objectMapper());
         String[] bypassedPaths = {
                 "/api/internal/catalog/schedules/1/reserve-preview",
+                "/api/internal/catalog/schedules/1/reserve",
                 "/swagger-ui.html",
                 "/swagger-ui/index.html",
                 "/v3/api-docs/catalog",
