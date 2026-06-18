@@ -12,6 +12,7 @@ import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicalrecord.domain.ArchiveIssue;
 import com.neusoft.cloudclinic.medicalrecord.domain.ArchiveIssueSeverity;
 import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchive;
+import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchiveReadiness;
 import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchiveStatus;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecord;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraft;
@@ -28,7 +29,9 @@ import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordContentRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordDraftResponse;
 import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordResponse;
 import com.neusoft.cloudclinic.medicalrecord.dto.SaveMedicalRecordRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.UpdateArchiveReadinessRequest;
 import com.neusoft.cloudclinic.medicalrecord.repository.CaseArchiveRepository;
+import com.neusoft.cloudclinic.medicalrecord.repository.CaseArchiveReadinessRepository;
 import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordDraftRepository;
 import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordRepository;
 import java.time.LocalDateTime;
@@ -50,17 +53,19 @@ public class MedicalRecordApplicationService {
     private final MedicalRecordDraftRepository draftRepository;
     private final MedicalRecordRepository recordRepository;
     private final CaseArchiveRepository archiveRepository;
+    private final CaseArchiveReadinessRepository readinessRepository;
     private final InboxEventRepository inboxEventRepository;
     private final MedicalRecordOutboxEventPublisher outboxEventPublisher;
     private final ObjectMapper objectMapper;
 
     public MedicalRecordApplicationService(MedicalRecordDraftRepository draftRepository,
             MedicalRecordRepository recordRepository, CaseArchiveRepository archiveRepository,
-            InboxEventRepository inboxEventRepository, MedicalRecordOutboxEventPublisher outboxEventPublisher,
-            ObjectMapper objectMapper) {
+            CaseArchiveReadinessRepository readinessRepository, InboxEventRepository inboxEventRepository,
+            MedicalRecordOutboxEventPublisher outboxEventPublisher, ObjectMapper objectMapper) {
         this.draftRepository = draftRepository;
         this.recordRepository = recordRepository;
         this.archiveRepository = archiveRepository;
+        this.readinessRepository = readinessRepository;
         this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
         this.objectMapper = objectMapper;
@@ -155,6 +160,23 @@ public class MedicalRecordApplicationService {
     }
 
     @Transactional
+    public void updateArchiveReadiness(UpdateArchiveReadinessRequest request) {
+        CaseArchiveReadiness readiness = readinessRepository.findByVisitCaseId(request.visitCaseId())
+                .orElseGet(CaseArchiveReadiness::new);
+        readiness.setVisitCaseId(request.visitCaseId());
+        applyIfPresent(request.paymentCompleted(), readiness::setPaymentCompleted);
+        applyIfPresent(request.refundInProgress(), readiness::setRefundInProgress);
+        applyIfPresent(request.medicalTechResultCompleted(), readiness::setMedicalTechResultCompleted);
+        applyIfPresent(request.treatmentCompleted(), readiness::setTreatmentCompleted);
+        applyIfPresent(request.dispenseCompleted(), readiness::setDispenseCompleted);
+        if (request.sourceSnapshot() != null) {
+            readiness.setSourceSnapshot(writeMap(request.sourceSnapshot()));
+        }
+        readiness.setLastFactAt(LocalDateTime.now());
+        readinessRepository.save(readiness);
+    }
+
+    @Transactional
     public MedicalRecordResponse saveConfirmed(CurrentUserInfo currentUser, SaveMedicalRecordRequest request) {
         recordRepository.findByVisitCaseId(request.visitCaseId()).ifPresent(existing -> {
             throw new BusinessException(ErrorCode.STATE_CONFLICT, "medical record already confirmed");
@@ -200,7 +222,8 @@ public class MedicalRecordApplicationService {
     @Transactional
     public CaseArchiveResponse checkArchive(Long visitCaseId, ArchiveChecklistRequest checklist) {
         MedicalRecord record = recordRepository.findByVisitCaseId(visitCaseId).orElse(null);
-        List<ArchiveIssueResponse> blocking = blockingIssues(record, checklist);
+        CaseArchiveReadiness readiness = readinessRepository.findByVisitCaseId(visitCaseId).orElse(null);
+        List<ArchiveIssueResponse> blocking = blockingIssues(record, readiness);
         List<ArchiveIssueResponse> warnings = warningIssues(checklist);
         CaseArchive archive = archiveRepository.findByVisitCaseId(visitCaseId).orElseGet(CaseArchive::new);
         if (archive.getId() == null) {
@@ -234,11 +257,13 @@ public class MedicalRecordApplicationService {
         return toArchiveResponse(archive);
     }
 
-    private List<ArchiveIssueResponse> blockingIssues(MedicalRecord record, ArchiveChecklistRequest checklist) {
-        boolean paid = checklist == null || checklist.paymentCompleted();
-        boolean refunding = checklist != null && checklist.refundInProgress();
-        boolean resultDone = checklist == null || (checklist.medicalTechResultCompleted() && checklist.treatmentCompleted());
-        boolean dispensed = checklist == null || checklist.dispenseCompleted();
+    private List<ArchiveIssueResponse> blockingIssues(MedicalRecord record, CaseArchiveReadiness readiness) {
+        boolean paid = readiness != null && Boolean.TRUE.equals(readiness.getPaymentCompleted());
+        boolean refunding = readiness == null || !Boolean.FALSE.equals(readiness.getRefundInProgress());
+        boolean resultDone = readiness != null
+                && Boolean.TRUE.equals(readiness.getMedicalTechResultCompleted())
+                && Boolean.TRUE.equals(readiness.getTreatmentCompleted());
+        boolean dispensed = readiness != null && Boolean.TRUE.equals(readiness.getDispenseCompleted());
         return java.util.stream.Stream.of(
                 !paid ? issue(ArchiveIssueSeverity.BLOCKING, "UNPAID", "未支付费用") : null,
                 refunding ? issue(ArchiveIssueSeverity.BLOCKING, "REFUND_IN_PROGRESS", "存在退款中费用") : null,
@@ -263,6 +288,12 @@ public class MedicalRecordApplicationService {
     private ArchiveIssueResponse issue(ArchiveIssueSeverity severity, String code, String message) {
         ArchiveIssue issue = new ArchiveIssue(severity, code, message);
         return new ArchiveIssueResponse(issue.severity(), issue.code(), issue.message());
+    }
+
+    private void applyIfPresent(Boolean value, java.util.function.Consumer<Boolean> setter) {
+        if (value != null) {
+            setter.accept(value);
+        }
     }
 
     private MedicalRecordDraft requireDraft(Long draftId) {

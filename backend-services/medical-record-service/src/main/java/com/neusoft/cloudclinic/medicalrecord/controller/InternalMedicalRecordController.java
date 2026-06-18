@@ -5,6 +5,7 @@ import com.neusoft.cloudclinic.medicalrecord.application.MedicalRecordApplicatio
 import com.neusoft.cloudclinic.medicalrecord.dto.AiStreamCompletedEventRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.ApplyAiFinalRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordDraftResponse;
+import com.neusoft.cloudclinic.medicalrecord.dto.UpdateArchiveReadinessRequest;
 import com.neusoft.cloudclinic.medicalrecord.security.ServiceTokenGuard;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -39,5 +40,13 @@ public class InternalMedicalRecordController {
             @Valid @RequestBody AiStreamCompletedEventRequest request) {
         serviceTokenGuard.requireScope(authorization, "medical-record.draft.ai-final.write");
         return Result.success(medicalRecordApplicationService.applyAiStreamCompleted(request));
+    }
+
+    @PostMapping("/archive-readiness")
+    public Result<Void> updateArchiveReadiness(@RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody UpdateArchiveReadinessRequest request) {
+        serviceTokenGuard.requireScope(authorization, "medical-record.archive-readiness.write");
+        medicalRecordApplicationService.updateArchiveReadiness(request);
+        return Result.success(null);
     }
 }

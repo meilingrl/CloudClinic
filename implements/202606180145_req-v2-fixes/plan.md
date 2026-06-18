@@ -128,3 +128,9 @@
 ## R15 PASSED AI 流式完成事件化与病历服务幂等消费
 结果：v14 已在 ai-service final chunk 写入最终流式结果的同一事务内发布 `AiStreamCompletedEvent` 到真实 `outbox_event`，事件 envelope、outbox 字段和 payload 包含 AI 记录、流式会话、场景、业务对象、患者、操作人、最终结果、RAG/降级信息、`X-Trace-Id` 和幂等键。medical-record-service 新增 service-token 保护的内部事件应用入口，消费 `AiStreamCompletedEvent(scene=MEDICAL_RECORD_DRAFT)` 时写入真实 `inbox_event`，校验来源、场景和 VISIT 业务对象，按 `eventId` 幂等创建或更新病历草稿，重复事件只返回既有草稿且不重写内容。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl ai-service,medical-record-service -am test` 通过，新增 SpringBootTest 使用真实 H2 + Flyway + JPA repository 验证 AI final chunk 持久化 `AiStreamCompletedEvent` 到 outbox，以及病历服务写入 draft/inbox 并对重复事件保持幂等。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
+
+---
+
+## R16 PASSED 病案归档 blocking 改为服务端事实读模型
+结果：v15 已将 medical-record-service 病案归档 blocking 校验从信任客户端 `ArchiveChecklistRequest` 改为读取服务端 `case_archive_readiness` 事实读模型；缺失 readiness 或任一关键事实缺失时默认阻塞归档，客户端 checklist 仅保留通知失败、AI 降级和 RAG 未命中等 warning 确认。新增 service-token 保护的内部 `/api/internal/medical-record/archive-readiness` 写入入口，用于 billing、医技、处置、药房等可信服务上报支付完成、退款中、结果完成、处置完成和发药完成事实；迁移新增 `case_archive_readiness` 表，按 `visit_case_id` 唯一保存事实快照和来源证据。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl medical-record-service -am test` 通过，medical-record-service 18 个用例失败 0 个；新增应用服务测试覆盖客户端 completion 布尔值无法绕过 blocking、缺失事实默认阻塞、readiness 完整后可归档；新增 SpringBootTest 使用真实随机端口、真实 service token、H2 + Flyway + JPA repository 验证内部 readiness HTTP 入口鉴权和持久化。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。

@@ -17,6 +17,7 @@ import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicalrecord.domain.ArchiveIssueSeverity;
 import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchive;
+import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchiveReadiness;
 import com.neusoft.cloudclinic.medicalrecord.domain.CaseArchiveStatus;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecord;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordDraft;
@@ -29,7 +30,9 @@ import com.neusoft.cloudclinic.medicalrecord.dto.ArchiveChecklistRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.GenerateMedicalRecordRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.MedicalRecordContentRequest;
 import com.neusoft.cloudclinic.medicalrecord.dto.SaveMedicalRecordRequest;
+import com.neusoft.cloudclinic.medicalrecord.dto.UpdateArchiveReadinessRequest;
 import com.neusoft.cloudclinic.medicalrecord.repository.CaseArchiveRepository;
+import com.neusoft.cloudclinic.medicalrecord.repository.CaseArchiveReadinessRepository;
 import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordDraftRepository;
 import com.neusoft.cloudclinic.medicalrecord.repository.MedicalRecordRepository;
 import java.util.List;
@@ -45,11 +48,12 @@ class MedicalRecordApplicationServiceTest {
     private final MedicalRecordDraftRepository draftRepository = mock(MedicalRecordDraftRepository.class);
     private final MedicalRecordRepository recordRepository = mock(MedicalRecordRepository.class);
     private final CaseArchiveRepository archiveRepository = mock(CaseArchiveRepository.class);
+    private final CaseArchiveReadinessRepository readinessRepository = mock(CaseArchiveReadinessRepository.class);
     private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final MedicalRecordOutboxEventPublisher outboxEventPublisher = mock(MedicalRecordOutboxEventPublisher.class);
     private final MedicalRecordApplicationService service = new MedicalRecordApplicationService(
-            draftRepository, recordRepository, archiveRepository, inboxEventRepository, outboxEventPublisher,
-            new ObjectMapper());
+            draftRepository, recordRepository, archiveRepository, readinessRepository, inboxEventRepository,
+            outboxEventPublisher, new ObjectMapper());
 
     @Test
     void generateDraftCreatesOrUpdatesAiMedicalRecordDraft() {
@@ -162,6 +166,7 @@ class MedicalRecordApplicationServiceTest {
     @Test
     void archiveCheckReturnsBlockingAndWarningIssues() {
         when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(record(201L, MedicalRecordStatus.CONFIRMED)));
+        when(readinessRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(readiness(false, true, false, true, false)));
         when(archiveRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
         when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> {
             CaseArchive saved = invocation.getArgument(0);
@@ -179,8 +184,43 @@ class MedicalRecordApplicationServiceTest {
     }
 
     @Test
+    void archiveCheckIgnoresClientCompletionBooleansAndBlocksWhenServerFactsMissing() {
+        when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(record(201L, MedicalRecordStatus.CONFIRMED)));
+        when(readinessRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
+        when(archiveRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
+        when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var checked = service.checkArchive(80001L,
+                new ArchiveChecklistRequest(true, false, true, true, true, false, false, false));
+
+        assertThat(checked.blocking()).extracting("code")
+                .contains("UNPAID", "REFUND_IN_PROGRESS", "RESULT_NOT_COMPLETED", "DISPENSE_NOT_COMPLETED");
+    }
+
+    @Test
+    void archiveReadinessUpdatePersistsServerFactsForArchiveCheck() {
+        when(readinessRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
+        when(readinessRepository.save(any(CaseArchiveReadiness.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.updateArchiveReadiness(new UpdateArchiveReadinessRequest(80001L,
+                true, false, true, true, true, Map.of("producer", "billing-service")));
+
+        ArgumentCaptor<CaseArchiveReadiness> captor = ArgumentCaptor.forClass(CaseArchiveReadiness.class);
+        verify(readinessRepository).save(captor.capture());
+        assertThat(captor.getValue().getVisitCaseId()).isEqualTo(80001L);
+        assertThat(captor.getValue().getPaymentCompleted()).isTrue();
+        assertThat(captor.getValue().getRefundInProgress()).isFalse();
+        assertThat(captor.getValue().getMedicalTechResultCompleted()).isTrue();
+        assertThat(captor.getValue().getTreatmentCompleted()).isTrue();
+        assertThat(captor.getValue().getDispenseCompleted()).isTrue();
+        assertThat(captor.getValue().getSourceSnapshot()).contains("billing-service");
+        assertThat(captor.getValue().getLastFactAt()).isNotNull();
+    }
+
+    @Test
     void archiveRejectsWhenBlockingExists() {
         when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(record(201L, MedicalRecordStatus.CONFIRMED)));
+        when(readinessRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(readiness(false, false, true, true, true)));
         when(archiveRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
         when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -194,6 +234,7 @@ class MedicalRecordApplicationServiceTest {
         MedicalRecord record = record(201L, MedicalRecordStatus.CONFIRMED);
         CaseArchive archive = archive(301L);
         when(recordRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(record));
+        when(readinessRepository.findByVisitCaseId(80001L)).thenReturn(Optional.of(readiness(true, false, true, true, true)));
         when(archiveRepository.findByVisitCaseId(80001L))
                 .thenReturn(Optional.of(archive))
                 .thenReturn(Optional.of(archive));
@@ -269,6 +310,18 @@ class MedicalRecordApplicationServiceTest {
         archive.setBlockingJson("[]");
         archive.setWarningJson("[]");
         return archive;
+    }
+
+    private CaseArchiveReadiness readiness(boolean paid, boolean refunding, boolean techDone,
+            boolean treatmentDone, boolean dispensed) {
+        CaseArchiveReadiness readiness = new CaseArchiveReadiness();
+        readiness.setVisitCaseId(80001L);
+        readiness.setPaymentCompleted(paid);
+        readiness.setRefundInProgress(refunding);
+        readiness.setMedicalTechResultCompleted(techDone);
+        readiness.setTreatmentCompleted(treatmentDone);
+        readiness.setDispenseCompleted(dispensed);
+        return readiness;
     }
 
     private CurrentUserInfo staffUser() {
