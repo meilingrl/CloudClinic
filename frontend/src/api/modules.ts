@@ -1,6 +1,55 @@
-import { request } from './client'
+import { gatewayUrl, request } from './client'
 import { mockLogin, notifications, workItems } from './mock'
-import type { AiStreamSession, LoginResponse, NotificationItem, RoleCode, WorkItem } from './types'
+import type {
+  AiStreamSession,
+  LoginResponse,
+  NotificationItem,
+  RoleCode,
+  WorkItem,
+} from './types'
+
+interface NotificationResponse {
+  notificationId: number | string
+  cursor: number | string
+  title: string
+  content: string
+  status: 'UNREAD' | 'READ' | string
+  primaryTopic?: string
+  topics?: string[]
+  readAt?: string | null
+  createdAt: string
+}
+
+interface CursorPullResponse {
+  nextCursor?: number | string
+  hasMore: boolean
+  notifications: NotificationResponse[]
+}
+
+function toNotificationItem(item: NotificationResponse): NotificationItem {
+  return {
+    id: String(item.notificationId),
+    title: item.title,
+    content: item.content,
+    topic: item.primaryTopic ?? item.topics?.[0] ?? '',
+    read: item.status === 'READ' || Boolean(item.readAt),
+    cursor: String(item.cursor),
+    createdAt: item.createdAt,
+  }
+}
+
+function mockNotificationResponse(item: NotificationItem): NotificationResponse {
+  return {
+    notificationId: item.id,
+    cursor: item.cursor,
+    title: item.title,
+    content: item.content,
+    status: item.read ? 'READ' : 'UNREAD',
+    primaryTopic: item.topic,
+    readAt: item.read ? item.createdAt : null,
+    createdAt: item.createdAt,
+  }
+}
 
 export const authApi = {
   login(role: RoleCode, username: string, password: string) {
@@ -53,10 +102,30 @@ export const workspaceApi = {
 
 export const notificationApi = {
   pull(cursor?: string) {
-    return request<NotificationItem[]>({ url: '/api/notifications/pull', method: 'get', params: { cursor } }, () => notifications)
+    return request<CursorPullResponse>(
+      { url: '/api/notifications/pull', method: 'get', params: { afterCursor: cursor } },
+      () => ({
+        nextCursor: notifications[0]?.cursor,
+        hasMore: false,
+        notifications: notifications.map(mockNotificationResponse),
+      }),
+    )
+      .then((response) => ({
+        nextCursor: response.nextCursor,
+        hasMore: response.hasMore,
+        notifications: response.notifications.map(toNotificationItem),
+      }))
   },
   markRead(ids: string[]) {
-    return request<{ read: number }>({ url: '/api/notifications/read', method: 'patch', data: { ids } }, () => ({ read: ids.length }))
+    const notificationIds = ids.map((id) => Number(id))
+    return request<NotificationResponse[]>(
+      { url: '/api/notifications/read', method: 'patch', data: { notificationIds } },
+      () => notifications.filter((item) => ids.includes(item.id)).map((item) => ({
+        ...mockNotificationResponse(item),
+        status: 'READ',
+        readAt: new Date().toISOString(),
+      })),
+    ).then((items) => items.map(toNotificationItem))
   },
 }
 
@@ -65,11 +134,14 @@ export const aiApi = {
     return request<AiStreamSession>(
       { url: '/api/ai/stream-sessions', method: 'post', data: { scene, prompt } },
       () => ({
-        sessionNo: `mock-${Date.now()}`,
-        sseUrl: '/api/ai/stream-sessions/mock/events',
+        streamSessionNo: `mock-${Date.now()}`,
+        status: 'OPEN',
+        sseUrl: gatewayUrl('/api/ai/stream-sessions/mock/events'),
         streamAccessToken: 'mock-stream-token',
-        finalResultUrl: '/api/ai/stream-sessions/mock',
       }),
     )
+  },
+  streamStatus(sessionNo: string) {
+    return request<AiStreamSession>({ url: `/api/ai/stream-sessions/${sessionNo}`, method: 'get' })
   },
 }

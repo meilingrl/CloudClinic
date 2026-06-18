@@ -24,8 +24,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     async run(role: RoleCode, item: WorkItem, action: string) {
       await workspaceApi.runAction(role, item.id, action)
       this.lastAction = `${item.id}:${action}`
-      item.status = action.toUpperCase()
-      item.updatedAt = new Date().toLocaleString('zh-CN', { hour12: false })
+      await this.load(role)
     },
   },
 })

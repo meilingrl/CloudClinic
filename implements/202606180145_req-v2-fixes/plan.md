@@ -104,3 +104,9 @@
 ## R11 PASSED 通知外部 REST 接入 JWT 与当前账号归属
 结果：v10 已将 notification-service 外部 `/api/notifications`、`/api/notifications/pull` 和 `/api/notifications/read` 从匿名/参数驱动改为用户 JWT 认证访问，新增 notification JWT filter、认证 token 和 JSON entry point；补拉、最新列表和已读操作均通过 `@CurrentUser CurrentUserInfo` 绑定当前账号，客户端传入的 `accountId` 不再作为通知归属事实。内部 `/api/internal/notifications/**`、文档、health 和 `/ws/notifications` 保持放行到既有 service token 或 WebSocket 握手认证边界。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl notification-service -am test` 通过 notification-service 26 个用例，失败 0 个；随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。新增 Controller、SecurityConfig、JWT filter 和应用服务测试覆盖缺 token、空 Bearer、非法/过期 token、当前账号绑定、客户端 `accountId` 忽略、已读越权保护和公开内部/WebSocket 边界。
+
+---
+
+## R12 PASSED 前端默认真实后端失败不静默 mock，并统一网关连接边界
+结果：v11 已将前端 API 默认 base URL 指向 api-gateway，只有显式 `VITE_ENABLE_MOCKS=true` 时才允许 5xx/网络失败 fallback 到演示数据；默认 live 场景下登录、工作台、通知和 AI stream 请求失败会直接暴露错误。通知补拉和已读请求改为后端真实契约：`afterCursor`、`notificationIds` 和 `CursorPullResponse`；通知 WebSocket 由 `VITE_API_BASE_URL` 推导网关 `ws/wss` 地址，不再依赖静态站点 host。AI SSE 使用后端返回的完整 `sseUrl`，处理 `chunk`、`final`、`complete`、`error/cancelled` 状态，并在连接中断时通过 stream status 补拉最终结果。工作台动作完成后重新查询后端列表，不再把本地行状态改成动作名作为业务事实。
+测试：Runner 执行 `cd /root/work/frontend && npm run build` 通过；随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；最后再次执行 `cd /root/work/frontend && npm run build` 通过。

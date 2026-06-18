@@ -1,7 +1,11 @@
 import axios, { AxiosError, type AxiosRequestConfig } from 'axios'
 
+const DEFAULT_API_BASE_URL = 'http://localhost:8080'
+const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL
+const mockEnabled = import.meta.env.VITE_ENABLE_MOCKS === 'true'
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || '',
+  baseURL: configuredApiBaseUrl,
   timeout: 8000,
 })
 
@@ -17,14 +21,32 @@ api.interceptors.request.use((config) => {
   return config
 })
 
-export async function request<T>(config: AxiosRequestConfig, fallback: () => T | Promise<T>): Promise<T> {
+export function isMockEnabled() {
+  return mockEnabled
+}
+
+export function apiBaseUrl() {
+  return configuredApiBaseUrl
+}
+
+export function gatewayUrl(pathOrUrl: string) {
+  return new URL(pathOrUrl, configuredApiBaseUrl).toString()
+}
+
+export function gatewayWebSocketUrl(path: string) {
+  const url = new URL(path, configuredApiBaseUrl)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.toString()
+}
+
+export async function request<T>(config: AxiosRequestConfig, fallback?: () => T | Promise<T>): Promise<T> {
   try {
     const response = await api.request(config)
     const body = response.data
     return body?.data ?? body
   } catch (error) {
     const axiosError = error as AxiosError
-    if (axiosError.response && axiosError.response.status < 500) {
+    if (!mockEnabled || !fallback || (axiosError.response && axiosError.response.status < 500)) {
       throw error
     }
     return fallback()

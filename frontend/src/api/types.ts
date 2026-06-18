@@ -51,8 +51,19 @@ export interface NotificationItem {
 }
 
 export interface AiStreamSession {
-  sessionNo: string
+  aiRecordId?: string | number
+  aiRecordNo?: string
+  streamSessionId?: string | number
+  streamSessionNo: string
+  status: 'OPEN' | 'COMPLETED' | 'FAILED'
   sseUrl: string
   streamAccessToken: string
-  finalResultUrl: string
+  finalResult?: string
+  chunks?: Array<{ sequenceNo: number; content: string; finalChunk: boolean }>
+}
+
+export interface NotificationPullResponse {
+  nextCursor?: string | number
+  hasMore: boolean
+  notifications: NotificationItem[]
 }
