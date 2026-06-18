@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: com.neusoft.cloudclinic.common.security.SecurityAutoConfigurationTest
 -------------------------------------------------------------------------------
-Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.256 s -- in com.neusoft.cloudclinic.common.security.SecurityAutoConfigurationTest
+Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.296 s -- in com.neusoft.cloudclinic.common.security.SecurityAutoConfigurationTest

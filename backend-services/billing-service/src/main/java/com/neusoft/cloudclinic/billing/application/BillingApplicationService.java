@@ -167,36 +167,16 @@ public class BillingApplicationService {
     @Transactional
     public RefundResponse applyRefund(Long chargeBillId, ApplyRefundRequest request) {
         ChargeBill bill = requireBill(chargeBillId);
-        if (bill.getStatus() != ChargeBillStatus.PAID && bill.getStatus() != ChargeBillStatus.REFUNDING) {
-            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only paid bills can be refunded");
-        }
-        refundRecordRepository.findFirstByChargeBillIdAndStatusIn(chargeBillId,
-                        List.of(RefundStatus.APPLIED, RefundStatus.PROCESSING))
-                .ifPresent(existing -> {
-                    throw new BusinessException(ErrorCode.STATE_CONFLICT, "refund is already pending");
-                });
-        BigDecimal remaining = bill.getPaidAmount().subtract(bill.getRefundedAmount());
-        if (request.amount().compareTo(remaining) > 0) {
-            throw new BusinessException(ErrorCode.STATE_CONFLICT, "refund amount exceeds remaining paid amount");
-        }
-        PaymentRecord payment = paymentRecordRepository.findFirstByChargeBillIdOrderByPaidAtDesc(chargeBillId)
-                .orElse(null);
-        RefundRecord refund = new RefundRecord();
-        refund.setRefundNo("RF" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
-        refund.setChargeBillId(bill.getId());
-        refund.setPaymentRecordId(payment == null ? null : payment.getId());
-        refund.setBusinessType(bill.getBusinessType());
-        refund.setBusinessId(bill.getBusinessId());
-        refund.setPatientId(bill.getPatientId());
-        refund.setAmount(request.amount());
-        refund.setReason(request.reason());
-        refund.setOperatorId(request.operatorId());
-        refund.setStatus(RefundStatus.APPLIED);
-        refund.setAppliedAt(LocalDateTime.now());
-        refundRecordRepository.save(refund);
-        bill.setStatus(ChargeBillStatus.REFUNDING);
-        publishRefund("RefundAppliedEvent", "billing.refund.applied.v1", refund, bill);
-        return toRefundResponse(refund);
+        return applyRefundToBill(bill, request);
+    }
+
+    @Transactional
+    public RefundResponse applyRefundForCurrentPatient(CurrentUserInfo currentUser, Long chargeBillId,
+            ApplyRefundRequest request) {
+        Long patientId = requirePatientId(currentUser);
+        ChargeBill bill = requireBill(chargeBillId);
+        requirePatientOwnership(bill, patientId);
+        return applyRefundToBill(bill, request);
     }
 
     @Transactional
@@ -253,6 +233,15 @@ public class BillingApplicationService {
 
     @Transactional(readOnly = true)
     public List<RefundResponse> listRefunds(Long chargeBillId) {
+        return refundRecordRepository.findByChargeBillIdOrderByCreatedAtDesc(chargeBillId).stream()
+                .map(this::toRefundResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<RefundResponse> listRefundsForCurrentPatient(CurrentUserInfo currentUser, Long chargeBillId) {
+        Long patientId = requirePatientId(currentUser);
+        ChargeBill bill = requireBill(chargeBillId);
+        requirePatientOwnership(bill, patientId);
         return refundRecordRepository.findByChargeBillIdOrderByCreatedAtDesc(chargeBillId).stream()
                 .map(this::toRefundResponse).toList();
     }
@@ -370,6 +359,39 @@ public class BillingApplicationService {
         if (refund.getStatus() != RefundStatus.APPLIED && refund.getStatus() != RefundStatus.PROCESSING) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
+    }
+
+    private RefundResponse applyRefundToBill(ChargeBill bill, ApplyRefundRequest request) {
+        if (bill.getStatus() != ChargeBillStatus.PAID && bill.getStatus() != ChargeBillStatus.REFUNDING) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only paid bills can be refunded");
+        }
+        refundRecordRepository.findFirstByChargeBillIdAndStatusIn(bill.getId(),
+                        List.of(RefundStatus.APPLIED, RefundStatus.PROCESSING))
+                .ifPresent(existing -> {
+                    throw new BusinessException(ErrorCode.STATE_CONFLICT, "refund is already pending");
+                });
+        BigDecimal remaining = bill.getPaidAmount().subtract(bill.getRefundedAmount());
+        if (request.amount().compareTo(remaining) > 0) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "refund amount exceeds remaining paid amount");
+        }
+        PaymentRecord payment = paymentRecordRepository.findFirstByChargeBillIdOrderByPaidAtDesc(bill.getId())
+                .orElse(null);
+        RefundRecord refund = new RefundRecord();
+        refund.setRefundNo("RF" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+        refund.setChargeBillId(bill.getId());
+        refund.setPaymentRecordId(payment == null ? null : payment.getId());
+        refund.setBusinessType(bill.getBusinessType());
+        refund.setBusinessId(bill.getBusinessId());
+        refund.setPatientId(bill.getPatientId());
+        refund.setAmount(request.amount());
+        refund.setReason(request.reason());
+        refund.setOperatorId(request.operatorId());
+        refund.setStatus(RefundStatus.APPLIED);
+        refund.setAppliedAt(LocalDateTime.now());
+        refundRecordRepository.save(refund);
+        bill.setStatus(ChargeBillStatus.REFUNDING);
+        publishRefund("RefundAppliedEvent", "billing.refund.applied.v1", refund, bill);
+        return toRefundResponse(refund);
     }
 
     private InvoiceResponse createInvoice(ChargeBill bill) {

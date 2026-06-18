@@ -55,14 +55,16 @@ public class BillingController {
     }
 
     @PostMapping("/charge-bills/{chargeBillId}/refunds")
-    public Result<RefundResponse> applyRefund(@PathVariable Long chargeBillId,
+    public Result<RefundResponse> applyRefund(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long chargeBillId,
             @Valid @RequestBody ApplyRefundRequest request) {
-        return Result.success(billingApplicationService.applyRefund(chargeBillId, request));
+        return Result.success(billingApplicationService.applyRefundForCurrentPatient(currentUser, chargeBillId,
+                request));
     }
 
     @GetMapping("/charge-bills/{chargeBillId}/refunds")
-    public Result<List<RefundResponse>> listRefunds(@PathVariable Long chargeBillId) {
-        return Result.success(billingApplicationService.listRefunds(chargeBillId));
+    public Result<List<RefundResponse>> listRefunds(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long chargeBillId) {
+        return Result.success(billingApplicationService.listRefundsForCurrentPatient(currentUser, chargeBillId));
     }
 
     @PostMapping("/refunds/{refundId}/approve")

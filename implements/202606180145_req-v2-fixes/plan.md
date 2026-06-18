@@ -42,3 +42,14 @@
 任务：修复 `BillingJwtAuthenticationFilter` 对 `Authorization: Bearer`、`Authorization: Bearer ` 和其他空 token Bearer 形式的识别，使其都直接返回 `AUTH_REQUIRED`，不继续 filter chain，不调用 `jwtTokenProvider.parseClaims(...)`；保持缺失 Authorization 或非 Bearer 认证头继续交给 Spring Security entry point 的行为不变。预期修改 `backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/security/BillingJwtAuthenticationFilter.java`，必要时调整或补充 `backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/security/BillingJwtAuthenticationFilterTest.java`，并复跑 `cd /root/work/backend-services && mvn -pl billing-service test`。
 选择理由：这是 v3 唯一阻断正式验证的失败点，且属于 billing 公共 API 认证失败语义的边界缺陷。先修复该精确失败，可以让收费账单患者读写入口接入 JWT 与本人校验这一安全前置任务完成，再继续拆分退款、发票、日结等收费员/管理员授权整改。
 上下文：`BillingJwtAuthenticationFilter` 当前定义 `BEARER_PREFIX = "Bearer "` 并以 `authorization == null || !authorization.startsWith(BEARER_PREFIX)` 作为继续链路条件；因此 `Authorization: Bearer` 不进入空 token 分支。`BillingJwtAuthenticationFilterTest` 已覆盖 `blankBearerReturnsAuthRequired` 和 `bearerPrefixWithoutTokenReturnsAuthRequired`；失败断言显示后续链路被调用。设计文件 `detail_v3.md` 明确要求 `Authorization: Bearer` 或 trim 后 token 为空时直接返回 `ErrorCode.AUTH_REQUIRED`。
+
+---
+
+## R5 PASSED 修正 billing JWT 空 Bearer 头处理
+结果：v4 将 `BillingJwtAuthenticationFilter` 的 Bearer 方案识别与 token 提取拆分，精确 `Authorization: Bearer`、`Authorization: Bearer ` 和 Bearer 后仅空白字符均直接返回 `AUTH_REQUIRED`，不继续 filter chain，也不调用 JWT 解析；同时补强空 Bearer、非 Bearer 和 token trim 测试。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl billing-service -am test` 通过 418 个用例，失败 0 个；Enforcer 与 billing-service 全量测试均通过。
+
+## R5 NEW 收费退款患者入口接入本人校验
+任务：修复 billing-service 患者侧退款申请和退款列表入口的当前用户绑定与账单归属校验；预期修改 `backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/controller/BillingController.java`、`backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/application/BillingApplicationService.java`、`backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/controller/BillingControllerTest.java`、`backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/application/BillingApplicationServiceTest.java`。退款审批、驳回、人工关闭、发票和日结的收费员/管理员角色授权留给后续任务拆分。
+选择理由：账单列表、详情和支付已完成 JWT 与本人校验，但同一 `/api/billing/charge-bills/{chargeBillId}/refunds` 患者退款入口仍只按路径 ID 和请求体推进，任何已认证用户可尝试对他人账单发起退款或读取退款记录。先补齐患者退款入口可以闭合收费账单患者侧读写边界，再继续拆分收费员/管理员工作台权限。
+上下文：`BillingController.applyRefund(...)` 和 `listRefunds(...)` 当前不接收 `@CurrentUser`，直接调用 `BillingApplicationService.applyRefund(chargeBillId, request)` 与 `listRefunds(chargeBillId)`；`BillingApplicationService.applyRefund(...)` 通过 `requireBill(chargeBillId)` 读取账单后只校验支付状态、待退款状态和金额，没有校验当前用户是 `PATIENT` 或账单 `patientId` 归属；`listRefunds(...)` 直接按 `chargeBillId` 查询退款记录。v3 已新增可复用的 `requirePatientId(CurrentUserInfo)` 与 `requirePatientOwnership(ChargeBill, Long)`，并在账单列表/详情/支付中形成 `listForCurrentPatient`、`getForCurrentPatient`、`payForCurrentPatient` 模式。

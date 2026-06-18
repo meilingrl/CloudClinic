@@ -3,9 +3,12 @@ package com.neusoft.cloudclinic.billing.controller;
 import com.neusoft.cloudclinic.billing.application.BillingApplicationService;
 import com.neusoft.cloudclinic.billing.domain.BillingBusinessType;
 import com.neusoft.cloudclinic.billing.domain.ChargeBillStatus;
+import com.neusoft.cloudclinic.billing.domain.RefundStatus;
+import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.PaymentResponse;
+import com.neusoft.cloudclinic.billing.dto.RefundResponse;
 import com.neusoft.cloudclinic.common.security.CurrentUser;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import jakarta.servlet.http.HttpServletRequest;
@@ -30,6 +33,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -113,9 +117,49 @@ class BillingControllerTest {
                                 && "trace".equals(request.traceId())));
     }
 
+    @Test
+    void applyRefundBindsCurrentUserBillIdAndBody() throws Exception {
+        when(billingApplicationService.applyRefundForCurrentPatient(eq(CurrentUserResolverConfig.TEST_USER), eq(99L),
+                any())).thenReturn(refund());
+
+        mockMvc.perform(post("/api/billing/charge-bills/99/refunds")
+                        .header("Authorization", CurrentUserResolverConfig.USER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":5.00,\"reason\":\"退费\",\"operatorId\":\"patient\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(201));
+
+        verify(billingApplicationService).applyRefundForCurrentPatient(eq(CurrentUserResolverConfig.TEST_USER),
+                eq(99L), argThat((ApplyRefundRequest request) ->
+                        request.amount().compareTo(new BigDecimal("5.00")) == 0
+                                && "退费".equals(request.reason())
+                                && "patient".equals(request.operatorId())));
+        verify(billingApplicationService, never()).applyRefund(eq(99L), any());
+    }
+
+    @Test
+    void listRefundsBindsCurrentUserAndBillId() throws Exception {
+        when(billingApplicationService.listRefundsForCurrentPatient(CurrentUserResolverConfig.TEST_USER, 99L))
+                .thenReturn(List.of(refund()));
+
+        mockMvc.perform(get("/api/billing/charge-bills/99/refunds")
+                        .header("Authorization", CurrentUserResolverConfig.USER_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(201));
+
+        verify(billingApplicationService).listRefundsForCurrentPatient(CurrentUserResolverConfig.TEST_USER, 99L);
+        verify(billingApplicationService, never()).listRefunds(99L);
+    }
+
     private ChargeBillResponse chargeBill() {
         return new ChargeBillResponse(99L, "BILL99", BillingBusinessType.REGISTRATION, 10L, 7L,
                 new BigDecimal("20.00"), BigDecimal.ZERO, ChargeBillStatus.UNPAID, null, 0L);
+    }
+
+    private RefundResponse refund() {
+        return new RefundResponse(201L, "RF201", 99L, 100L, BillingBusinessType.REGISTRATION, 10L, 7L,
+                new BigDecimal("5.00"), RefundStatus.APPLIED, "退费", null, null, null, LocalDateTime.now(),
+                null, null, 0L);
     }
 
     @TestConfiguration

@@ -38,8 +38,10 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -336,6 +338,184 @@ class BillingApplicationServiceTest {
                 .isEqualTo(RefundStatus.MANUAL_CLOSED);
         verify(outboxEventPublisher).publish(eq("RefundManuallyClosedEvent"), eq("RefundRecord"), eq(203L),
                 eq(0L), eq("billing.refund.manually-closed.v1"), eq("REGISTRATION"), any());
+    }
+
+    @Test
+    void applyRefundForCurrentPatientCreatesRefundForOwnBillAndPublishesEvent() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        PaymentRecord payment = payment(100L, 99L, "20.00");
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+        when(paymentRecordRepository.findFirstByChargeBillIdOrderByPaidAtDesc(99L)).thenReturn(Optional.of(payment));
+        when(refundRecordRepository.findFirstByChargeBillIdAndStatusIn(eq(99L), any())).thenReturn(Optional.empty());
+        when(refundRecordRepository.save(any(RefundRecord.class))).thenAnswer(invocation -> {
+            RefundRecord refund = invocation.getArgument(0);
+            ReflectionTestUtils.setField(refund, "id", 201L);
+            ReflectionTestUtils.setField(refund, "version", 0L);
+            return refund;
+        });
+
+        var response = service.applyRefundForCurrentPatient(patientUser(7L), 99L,
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient"));
+
+        assertThat(response.status()).isEqualTo(RefundStatus.APPLIED);
+        assertThat(response.patientId()).isEqualTo(7L);
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.REFUNDING);
+        verify(refundRecordRepository).save(argThat(refund ->
+                refund.getChargeBillId().equals(99L)
+                        && refund.getPatientId().equals(7L)
+                        && refund.getAmount().compareTo(new BigDecimal("5.00")) == 0
+                        && refund.getStatus() == RefundStatus.APPLIED));
+        verify(outboxEventPublisher).publish(eq("RefundAppliedEvent"), eq("RefundRecord"), eq(201L),
+                eq(0L), eq("billing.refund.applied.v1"), eq("REGISTRATION"), any());
+    }
+
+    @Test
+    void applyRefundForCurrentPatientRejectsNullCurrentUserBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.applyRefundForCurrentPatient(null, 99L,
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(refundRecordRepository, paymentRecordRepository, outboxEventPublisher);
+    }
+
+    @Test
+    void applyRefundForCurrentPatientRejectsNonPatientBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.applyRefundForCurrentPatient(staffUserWithPatientId("DOCTOR", 7L), 99L,
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(refundRecordRepository, paymentRecordRepository, outboxEventPublisher);
+    }
+
+    @Test
+    void applyRefundForCurrentPatientRejectsMissingPatientIdBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(null), 99L,
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(refundRecordRepository, paymentRecordRepository, outboxEventPublisher);
+    }
+
+    @Test
+    void applyRefundForCurrentPatientReturnsNotFoundForMissingBill() {
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(7L), 99L,
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+
+        verifyNoInteractions(refundRecordRepository, paymentRecordRepository, outboxEventPublisher);
+    }
+
+    @Test
+    void applyRefundForCurrentPatientRejectsOtherPatientBillWithoutRefundOrOutbox() {
+        ChargeBill bill = paidBill();
+        bill.setPatientId(8L);
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(7L), 99L,
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(refundRecordRepository, paymentRecordRepository, outboxEventPublisher);
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.PAID);
+    }
+
+    @Test
+    void applyRefundForCurrentPatientKeepsExistingRefundBusinessRulesForOwnBill() {
+        ChargeBill bill = unpaidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(7L), 99L,
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        verify(refundRecordRepository, never()).save(any(RefundRecord.class));
+        verifyNoInteractions(paymentRecordRepository, outboxEventPublisher);
+    }
+
+    @Test
+    void listRefundsForCurrentPatientReturnsOwnBillRefunds() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        RefundRecord refund = refund(201L, 99L, RefundStatus.APPLIED, "5.00");
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+        when(refundRecordRepository.findByChargeBillIdOrderByCreatedAtDesc(99L)).thenReturn(List.of(refund));
+
+        var result = service.listRefundsForCurrentPatient(patientUser(7L), 99L);
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).patientId()).isEqualTo(7L);
+        var inOrder = inOrder(chargeBillRepository, refundRecordRepository);
+        inOrder.verify(chargeBillRepository).findById(99L);
+        inOrder.verify(refundRecordRepository).findByChargeBillIdOrderByCreatedAtDesc(99L);
+    }
+
+    @Test
+    void listRefundsForCurrentPatientRejectsNullCurrentUserBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.listRefundsForCurrentPatient(null, 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(refundRecordRepository, never()).findByChargeBillIdOrderByCreatedAtDesc(any());
+    }
+
+    @Test
+    void listRefundsForCurrentPatientRejectsNonPatientBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.listRefundsForCurrentPatient(staffUserWithPatientId("DOCTOR", 7L), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(refundRecordRepository, never()).findByChargeBillIdOrderByCreatedAtDesc(any());
+    }
+
+    @Test
+    void listRefundsForCurrentPatientRejectsMissingPatientIdBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.listRefundsForCurrentPatient(patientUser(null), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(refundRecordRepository, never()).findByChargeBillIdOrderByCreatedAtDesc(any());
+    }
+
+    @Test
+    void listRefundsForCurrentPatientReturnsNotFoundForMissingBill() {
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.listRefundsForCurrentPatient(patientUser(7L), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+
+        verify(refundRecordRepository, never()).findByChargeBillIdOrderByCreatedAtDesc(any());
+    }
+
+    @Test
+    void listRefundsForCurrentPatientRejectsOtherPatientBillWithoutRefundLookup() {
+        ChargeBill bill = paidBill();
+        bill.setPatientId(8L);
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        assertThatThrownBy(() -> service.listRefundsForCurrentPatient(patientUser(7L), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(refundRecordRepository, never()).findByChargeBillIdOrderByCreatedAtDesc(any());
     }
 
     @Test
