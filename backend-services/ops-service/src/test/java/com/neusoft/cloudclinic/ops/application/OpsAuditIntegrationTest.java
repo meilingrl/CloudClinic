@@ -7,6 +7,7 @@ import com.neusoft.cloudclinic.ops.dto.OpsActorContext;
 import com.neusoft.cloudclinic.ops.dto.OpsCommandRequest;
 import com.neusoft.cloudclinic.ops.dto.OpsDownstreamStatus;
 import com.neusoft.cloudclinic.ops.dto.OpsEventStream;
+import com.neusoft.cloudclinic.common.repository.IdempotencyRecordRepository;
 import com.neusoft.cloudclinic.ops.repository.OpsCommandAuditRepository;
 import com.neusoft.cloudclinic.ops.repository.OpsQueryAuditRepository;
 import com.neusoft.cloudclinic.ops.repository.OpsTargetHealthSnapshotRepository;
@@ -40,6 +41,9 @@ class OpsAuditIntegrationTest {
     @Autowired
     private OpsCommandAuditRepository commandAuditRepository;
 
+    @Autowired
+    private IdempotencyRecordRepository idempotencyRecordRepository;
+
     @Test
     void aggregatePersistsQueryAuditAndTargetHealthSnapshot() {
         OpsActorContext actor = new OpsActorContext("ACCOUNT", "9001", "ADMIN", "tenant-a");
@@ -71,8 +75,11 @@ class OpsAuditIntegrationTest {
 
         var response = aggregationService.skip(OpsEventStream.DEAD_LETTER, 88L, request, "trace-command",
                 "idem-command", actor);
+        var replay = aggregationService.skip(OpsEventStream.DEAD_LETTER, 88L, request, "trace-command",
+                "idem-command", actor);
 
         assertThat(response.status()).isEqualTo(OpsDownstreamStatus.DEGRADED);
+        assertThat(replay.status()).isEqualTo(OpsDownstreamStatus.DEGRADED);
         assertThat(commandAuditRepository.findByServiceNameAndAction("billing-service", "skip"))
                 .singleElement()
                 .satisfies(audit -> {
@@ -87,5 +94,10 @@ class OpsAuditIntegrationTest {
                     assertThat(audit.getRequestJson()).contains("manual skip after review");
                     assertThat(audit.getResponseJson()).contains("DEGRADED");
                 });
+        assertThat(idempotencyRecordRepository.findByIdempotencyKey("idem-command"))
+                .isPresent()
+                .get()
+                .extracting("action")
+                .isEqualTo("OPS_EVENT_SKIP");
     }
 }

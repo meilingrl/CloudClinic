@@ -8,6 +8,7 @@ import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecord;
 import com.neusoft.cloudclinic.medicalrecord.domain.MedicalRecordStatus;
 import com.neusoft.cloudclinic.common.repository.InboxEventRepository;
+import com.neusoft.cloudclinic.common.repository.IdempotencyRecordRepository;
 import com.neusoft.cloudclinic.common.repository.OutboxEventRepository;
 import com.neusoft.cloudclinic.medicalrecord.MedicalRecordServiceApplication;
 import com.neusoft.cloudclinic.medicalrecord.dto.AiStreamCompletedEventRequest;
@@ -49,6 +50,9 @@ class MedicalRecordServiceApplicationTest {
 
     @Autowired
     private InboxEventRepository inboxEventRepository;
+
+    @Autowired
+    private IdempotencyRecordRepository idempotencyRecordRepository;
 
     @Autowired
     private MedicalRecordDraftRepository draftRepository;
@@ -143,7 +147,8 @@ class MedicalRecordServiceApplicationTest {
                 .containsExactlyInAnyOrder("NOTIFICATION_FAILED", "AI_DEGRADED", "RAG_MISSED");
 
         var archived = medicalRecordApplicationService.archive(staffUser(), new ArchiveCaseRequest(91001L,
-                new ArchiveChecklistRequest(false, true, false, false, false, false, false, false)));
+                new ArchiveChecklistRequest(false, true, false, false, false, false, false, false)),
+                "case-archive-91001");
         assertThat(archived.blocking()).isEmpty();
         assertThat(recordRepository.findById(record.getId()).orElseThrow().getStatus())
                 .isEqualTo(MedicalRecordStatus.ARCHIVED);
@@ -193,8 +198,28 @@ class MedicalRecordServiceApplicationTest {
                 null, visitCaseId, 1001L, 301L, 12L,
                 new MedicalRecordContentRequest("咳嗽三天", "咳嗽伴低热", "无特殊既往史",
                         "咽部充血", "血常规轻度异常", "已完成处置",
-                        "上呼吸道感染", "按医嘱治疗")));
+                        "上呼吸道感染", "按医嘱治疗")), "medical-record-save-" + visitCaseId);
         return recordRepository.findById(response.id()).orElseThrow();
+    }
+
+    @Test
+    void saveConfirmedIsIdempotentWithResponseSnapshot() {
+        recordRepository.findByVisitCaseId(93001L).ifPresent(recordRepository::delete);
+        idempotencyRecordRepository.deleteAll();
+        SaveMedicalRecordRequest request = new SaveMedicalRecordRequest(null, 93001L, 1001L, 301L, 12L,
+                new MedicalRecordContentRequest("咳嗽三天", "咳嗽伴低热", "无特殊既往史",
+                        "咽部充血", "血常规轻度异常", "已完成处置",
+                        "上呼吸道感染", "按医嘱治疗"));
+
+        var first = medicalRecordApplicationService.saveConfirmed(staffUser(), request, "medical-record-save-idem-1");
+        var replay = medicalRecordApplicationService.saveConfirmed(staffUser(), request, "medical-record-save-idem-1");
+
+        assertThat(replay.id()).isEqualTo(first.id());
+        assertThat(idempotencyRecordRepository.findByIdempotencyKey("medical-record-save-idem-1"))
+                .isPresent()
+                .get()
+                .extracting("action")
+                .isEqualTo("MEDICAL_RECORD_SAVE");
     }
 
     private CurrentUserInfo staffUser() {

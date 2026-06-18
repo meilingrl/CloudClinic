@@ -32,24 +32,27 @@ public class InternalAiController {
     @PostMapping("/scenes/invoke")
     public Result<AiSceneResponse> invoke(@RequestHeader("Authorization") String authorization,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody AiSceneRequest request) {
         serviceTokenGuard.requireScope(authorization, "ai.scene.invoke", traceId);
-        return Result.success(aiApplicationService.invoke(request));
+        return Result.success(aiApplicationService.invoke(request, idempotencyKey));
     }
 
     @PostMapping("/stream-sessions")
     public Result<AiStreamSessionResponse> createStreamSession(@RequestHeader("Authorization") String authorization,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody AiStreamCreateRequest request) {
         serviceTokenGuard.requireScope(authorization, "ai.stream.manage", traceId);
-        return Result.success(aiApplicationService.createStreamSession(request));
+        return Result.success(aiApplicationService.createStreamSession(request, idempotencyKey));
     }
 
     @PostMapping("/stream-sessions/{sessionNo}/chunks")
     public Result<AiStreamSessionResponse> appendChunk(@RequestHeader("Authorization") String authorization,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @PathVariable String sessionNo, @Valid @RequestBody AiStreamChunkRequest request) {
         serviceTokenGuard.requireScope(authorization, "ai.stream.manage", traceId);
-        return Result.success(aiApplicationService.appendChunk(sessionNo, request, traceId));
+        return Result.success(aiApplicationService.appendChunk(sessionNo, request, traceId, idempotencyKey));
     }
 }

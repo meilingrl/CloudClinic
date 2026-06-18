@@ -22,6 +22,7 @@ import com.neusoft.cloudclinic.ai.repository.AiInteractionRecordRepository;
 import com.neusoft.cloudclinic.ai.repository.AiStreamFragmentRepository;
 import com.neusoft.cloudclinic.ai.repository.AiStreamSessionRepository;
 import com.neusoft.cloudclinic.ai.repository.PromptTemplateDefinitionRepository;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import java.time.LocalDateTime;
@@ -47,23 +48,31 @@ public class AiApplicationService {
     private final AiStreamFragmentRepository streamFragmentRepository;
     private final KnowledgeApplicationService knowledgeApplicationService;
     private final AiOutboxEventPublisher outboxEventPublisher;
+    private final IdempotencyService idempotencyService;
     private final ObjectMapper objectMapper;
 
     public AiApplicationService(AiInteractionRecordRepository recordRepository,
             PromptTemplateDefinitionRepository templateRepository, AiStreamSessionRepository streamSessionRepository,
             AiStreamFragmentRepository streamFragmentRepository, KnowledgeApplicationService knowledgeApplicationService,
-            AiOutboxEventPublisher outboxEventPublisher, ObjectMapper objectMapper) {
+            AiOutboxEventPublisher outboxEventPublisher, IdempotencyService idempotencyService,
+            ObjectMapper objectMapper) {
         this.recordRepository = recordRepository;
         this.templateRepository = templateRepository;
         this.streamSessionRepository = streamSessionRepository;
         this.streamFragmentRepository = streamFragmentRepository;
         this.knowledgeApplicationService = knowledgeApplicationService;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.idempotencyService = idempotencyService;
         this.objectMapper = objectMapper;
     }
 
     @Transactional
-    public AiSceneResponse invoke(AiSceneRequest request) {
+    public AiSceneResponse invoke(AiSceneRequest request, String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "AI_SCENE_INVOKE", businessKey(request),
+                request, AiSceneResponse.class, () -> doInvoke(request));
+    }
+
+    private AiSceneResponse doInvoke(AiSceneRequest request) {
         PromptTemplateDefinition template = templateFor(request.scenario());
         boolean degraded = Boolean.TRUE.equals(request.forceDegraded());
         MockResult mock = mockResult(request.scenario(), degraded);
@@ -110,8 +119,13 @@ public class AiApplicationService {
     }
 
     @Transactional
-    public AiStreamSessionResponse createStreamSession(AiStreamCreateRequest request) {
-        AiSceneResponse scene = invoke(new AiSceneRequest(request.scenario(), request.businessType(),
+    public AiStreamSessionResponse createStreamSession(AiStreamCreateRequest request, String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "AI_STREAM_CREATE", businessKey(request),
+                request, AiStreamSessionResponse.class, () -> doCreateStreamSession(request));
+    }
+
+    private AiStreamSessionResponse doCreateStreamSession(AiStreamCreateRequest request) {
+        AiSceneResponse scene = doInvoke(new AiSceneRequest(request.scenario(), request.businessType(),
                 request.businessId(), request.patientId(), request.operatorStaffId(), request.input(), false));
         AiInteractionRecord record = requireRecord(scene.aiRecordId());
         record.setStatus(AiCallStatus.STREAMING);
@@ -128,12 +142,19 @@ public class AiApplicationService {
     }
 
     @Transactional
-    public AiStreamSessionResponse appendChunk(String sessionNo, AiStreamChunkRequest request) {
-        return appendChunk(sessionNo, request, null);
+    public AiStreamSessionResponse appendChunk(String sessionNo, AiStreamChunkRequest request, String idempotencyKey) {
+        return appendChunk(sessionNo, request, null, idempotencyKey);
     }
 
     @Transactional
-    public AiStreamSessionResponse appendChunk(String sessionNo, AiStreamChunkRequest request, String traceId) {
+    public AiStreamSessionResponse appendChunk(String sessionNo, AiStreamChunkRequest request, String traceId,
+            String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "AI_STREAM_APPEND", "stream:" + sessionNo,
+                Map.of("sessionNo", sessionNo, "request", request), AiStreamSessionResponse.class,
+                () -> doAppendChunk(sessionNo, request, traceId));
+    }
+
+    private AiStreamSessionResponse doAppendChunk(String sessionNo, AiStreamChunkRequest request, String traceId) {
         AiStreamSession session = requireSession(sessionNo);
         if (session.getStatus() != AiStreamStatus.OPEN) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT, "stream session is not open");
@@ -300,6 +321,14 @@ public class AiApplicationService {
 
     private String nextNo(String prefix) {
         return prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 29);
+    }
+
+    private String businessKey(AiSceneRequest request) {
+        return request.businessType() + ":" + request.businessId() + ":scenario:" + request.scenario();
+    }
+
+    private String businessKey(AiStreamCreateRequest request) {
+        return request.businessType() + ":" + request.businessId() + ":stream:" + request.scenario();
     }
 
     private String ragKeyword(AiSceneRequest request) {

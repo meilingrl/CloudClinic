@@ -184,14 +184,18 @@
 结果：v27 已为 ops-service 补齐独立 `his_ops` 持久化能力。新增 JPA/Flyway/MySQL/H2 依赖、`his_ops` datasource/Flyway 配置和 `V1_0_0__ops_schema.sql`，创建 `ops_query_audit`、`ops_command_audit`、`ops_target_health_snapshot` 三张表；docker-compose 为 ops-service 配置 `SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/his_ops...`。新增 ops-service 本地审计实体、仓库和 `OpsAuditService`，外部 `/api/ops/**` 与内部 `/api/internal/ops/**` 查询 outbox/inbox/dead-letter 时持久化运维查询审计和每个目标服务健康快照，replay/skip 时持久化目标服务、stream、eventId、handler/subscriber、operator/service actor、tenant、traceId、idempotency key、请求 JSON 和下游结果 JSON；现有 REST 响应契约保持不变。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl ops-service -am test` 通过，ops-service 13 个用例失败 0 个；新增 `OpsSchemaMigrationTest` 使用 H2 + Flyway 验证 `his_ops` schema 及三张审计表可迁移，新增 `OpsAuditIntegrationTest` 验证聚合查询写入 query audit/target health snapshot、skip 命令写入 handler 级 command audit。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS。
 
-### R28 NEW R4/R5 写接口统一幂等
-任务：AI 调用、AI 流式会话、通知投递、病历保存/归档、ops replay/skip 等写接口强制 `Idempotency-Key` 并落表，重复请求返回原响应，不同请求体冲突。
+### R28 PASSED R4/R5 写接口统一幂等
+结果：v28 已将 AI 调用、AI 流式会话创建、AI chunk 追加、通知投递、通知已读、病历确认保存、病案归档、ops replay/skip 等写接口统一接入 `Idempotency-Key`。AI、notification、medical-record 和 ops 服务均通过通用 `IdempotencyService` 按动作、业务键、请求哈希和响应快照落表；同 key 同请求回放原响应，同 key 不同请求体返回幂等冲突。notification-service 补充 `V1_3_0__notification_idempotency_record_contract.sql` 将旧幂等表迁移到通用契约，ops-service 补充 `V1_1_0__ops_idempotency.sql` 并在 replay/skip 审计中保留幂等键。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl ai-service,notification-service,medical-record-service,ops-service -am test` 通过，覆盖 R28 相关服务及依赖模块；新增/更新应用服务和集成测试验证 AI 调用与流式写入回放/冲突、通知投递/已读回放、病历保存/归档回放、ops replay 重复请求不重复写入 command audit。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS。
 
-### R29 NEW 验收脚本 strict live 与真实断言
-任务：`p0_acceptance.sh`、`full_flow_acceptance.sh` 默认 strict live，网关不可用或事件缺失返回失败；补充本轮业务 ID、事件 outbox/inbox、权限、通知游标、AI final、归档 blocking 断言；`exception_scenarios.sh` 执行真实异常 API 序列。
+### R29 PASSED 验收脚本 strict live 与真实断言
+结果：v29 已将 `scripts/p0_acceptance.sh` 和 `scripts/full_flow_acceptance.sh` 默认模式改为 strict live；`MODE=auto` 不再在网关或后端不可用时自动降级为 mock，只有显式 `MODE=mock` 才生成 mock 验收材料。P0 脚本补充管理员登录、ops outbox/inbox/dead-letter 查询断言、通知游标断言、AI final chunk/finalResult 断言和病案归档 readiness blocking 断言；完整流程脚本保持 live 失败即失败；`exception_scenarios.sh` 改为执行真实异常 API 序列并按实际状态输出 PASS/FAIL，网关不可用或返回不符合预期时以非 0 退出。
+测试：Runner 执行 `bash -n scripts/p0_acceptance.sh scripts/full_flow_acceptance.sh scripts/exception_scenarios.sh` 语法检查通过；执行 `MODE=mock OUT_DIR=/tmp/cloudclinic-acceptance-test scripts/p0_acceptance.sh` 和 `MODE=mock OUT_DIR=/tmp/cloudclinic-acceptance-test scripts/full_flow_acceptance.sh` 均通过，验证显式 mock 路径仍可生成区分于 live 的材料。
 
-### R30 NEW Docker 和仓库生成物治理
-任务：为后端服务提供独立 Dockerfile/多阶段构建，docker-compose 正式模式使用服务镜像；补齐 `.gitignore`，从索引移除已跟踪 `target/`/构建产物，保留必要交付物到明确目录。
+### R30 PASSED Docker 和仓库生成物治理
+结果：v30 已新增后端统一多阶段构建 Dockerfile `docker/backend-service.Dockerfile`，通过 `SERVICE_MODULE` 只打包指定服务 JAR 并使用 JRE 运行镜像；新增 `frontend/Dockerfile` 与 `frontend/nginx.conf`，前端构建静态资源后由 nginx 服务，并将 `/api/` 与 `/ws/` 代理到 api-gateway。`docker-compose.yml` 正式模式改为构建服务镜像，不再挂载源码运行 Maven `spring-boot:run`；frontend 通过 `5173:80` 暴露。`.gitignore` 补齐 `target/`、`dist/`、`node_modules/`、coverage、日志、IDE、临时文件和本地 env 文件规则；当前索引未发现已跟踪的 target/dist/node_modules/class/surefire/log 构建产物。
+测试：Runner 执行 `docker compose -f docker-compose.yml config` 通过；执行 `git ls-files | rg '(^|/)(target|dist|node_modules)/|\.class$|surefire-reports|\.log$|frontend/dist'` 未发现已跟踪构建产物；随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS，执行 `cd /root/work/frontend && npm run build` 通过。
 
-### R31 NEW 前端契约测试
-任务：增加前端测试脚本，覆盖 API client live 错误、mock 禁用、auth restore/me/permissions/logout、patient compat client、AI stream 状态机、WebSocket 断线补拉。
+### R31 PASSED 前端契约测试
+结果：v31 已为 frontend 增加 Vitest 测试脚本、`vitest.config.ts` 和测试 setup，覆盖 API client、auth store、notifications store 与 AI stream composable。API client 测试验证 live 模式网络/5xx 错误不静默 fallback、mock 仅显式启用、4xx 仍保持 live 失败语义、认证/trace/幂等头和 gateway WebSocket URL；auth store 测试验证启动恢复调用 `/api/auth/me` 与 `/api/auth/permissions`、恢复失败清理本地会话、患者兼容登录分层和 logout 后端失败时仍清理本地状态；notification 测试验证 gateway WS URL、打开和关闭后的游标补拉；AI stream 测试验证 SSE completed、错误后 finalResult 补拉、显式 mock stream 和 cancel。生产代码中 `logout()` 已改为后端撤销失败也清理本地会话。
+测试：Runner 执行 `cd /root/work/frontend && npm install` 更新 `package-lock.json`；执行 `npm run test` 通过 4 个测试文件、15 个用例；执行 `npm run build` 通过。`npm install` 报告 5 个 npm audit 漏洞（3 moderate、1 high、1 critical），未执行强制升级以避免引入与本轮无关的破坏性依赖变更。

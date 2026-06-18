@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/deliverables/acceptance}"
 GATEWAY_URL="${GATEWAY_URL:-http://127.0.0.1:8080}"
-MODE="${MODE:-auto}"
+MODE="${MODE:-live}"
 TS="$(date +%Y%m%d%H%M%S)"
 LOG_FILE="$OUT_DIR/full_flow_acceptance_$TS.md"
 
@@ -68,14 +68,12 @@ if [[ "$MODE" == "mock" ]]; then
 fi
 
 if [[ "$MODE" == "auto" ]]; then
+  append "MODE=auto is deprecated for acceptance pass/fail. Running strict live; use MODE=mock explicitly for offline material."
   gateway_status="$(curl -s -o /dev/null -w "%{http_code}" "$GATEWAY_URL/actuator/health" || true)"
   if [[ "$gateway_status" == "000" ]]; then
-    append "Gateway is unavailable; switching to mock material mode because MODE=auto."
-    P0_OUTPUT="$(MODE=mock OUT_DIR="$OUT_DIR" GATEWAY_URL="$GATEWAY_URL" "$ROOT_DIR/scripts/p0_acceptance.sh")"
-    append "- $P0_OUTPUT"
-    append "MOCK_MATERIAL_GENERATED: full-flow transcript generated for demonstration without running services."
+    append "LIVE_E2E_ASSERTION_FAIL: gateway unavailable. This script does not downgrade MODE=auto to mock."
     echo "FULL_FLOW_ACCEPTANCE_LOG=$LOG_FILE"
-    exit 0
+    exit 1
   fi
 fi
 

@@ -4,9 +4,32 @@ opencode2.json
 .opencode/*
 
 # Build outputs
+target/
 backend-services/**/target/
+**/target/
 frontend/dist/
 frontend/node_modules/
+frontend/.vite/
+frontend/coverage/
+frontend/.nyc_output/
 
 # Logs
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# IDE and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.swp
+*.swo
+.env.local
+.env.*.local

@@ -32,8 +32,9 @@ public class AiController {
     }
 
     @PostMapping("/scenes/invoke")
-    public Result<AiSceneResponse> invoke(@Valid @RequestBody AiSceneRequest request) {
-        return Result.success(aiApplicationService.invoke(request));
+    public Result<AiSceneResponse> invoke(@RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody AiSceneRequest request) {
+        return Result.success(aiApplicationService.invoke(request, idempotencyKey));
     }
 
     @GetMapping("/records/{recordId}")
@@ -47,15 +48,18 @@ public class AiController {
     }
 
     @PostMapping("/stream-sessions")
-    public Result<AiStreamSessionResponse> createStreamSession(@Valid @RequestBody AiStreamCreateRequest request) {
-        return Result.success(aiApplicationService.createStreamSession(request));
+    public Result<AiStreamSessionResponse> createStreamSession(
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody AiStreamCreateRequest request) {
+        return Result.success(aiApplicationService.createStreamSession(request, idempotencyKey));
     }
 
     @PostMapping("/stream-sessions/{sessionNo}/chunks")
     public Result<AiStreamSessionResponse> appendChunk(@PathVariable String sessionNo,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody AiStreamChunkRequest request) {
-        return Result.success(aiApplicationService.appendChunk(sessionNo, request, traceId));
+        return Result.success(aiApplicationService.appendChunk(sessionNo, request, traceId, idempotencyKey));
     }
 
     @GetMapping("/stream-sessions/{sessionNo}")

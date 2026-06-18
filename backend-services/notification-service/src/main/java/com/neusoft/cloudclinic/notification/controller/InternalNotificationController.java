@@ -31,8 +31,9 @@ public class InternalNotificationController {
     public Result<NotificationPublishResult> handleNotificationRequested(
             @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody NotificationRequestedEventRequest request) {
         serviceTokenGuard.requireScope(authorization, "notification.publish", traceId);
-        return Result.success(notificationApplicationService.handleNotificationRequested(request));
+        return Result.success(notificationApplicationService.handleNotificationRequested(request, idempotencyKey));
     }
 }

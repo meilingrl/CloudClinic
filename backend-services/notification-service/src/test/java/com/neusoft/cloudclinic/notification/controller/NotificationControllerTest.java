@@ -80,17 +80,19 @@ class NotificationControllerTest {
     @Test
     void markReadBindsCurrentUserAndBody() throws Exception {
         when(notificationApplicationService.markReadForCurrentAccount(CurrentUserResolverConfig.TEST_USER,
-                List.of(42L, 43L))).thenReturn(List.of(notification(42L), notification(43L)));
+                List.of(42L, 43L), "notification-read-key-1"))
+                .thenReturn(List.of(notification(42L), notification(43L)));
 
         mockMvc.perform(patch("/api/notifications/read?accountId=999")
                         .header("Authorization", CurrentUserResolverConfig.USER_TOKEN)
+                        .header("Idempotency-Key", "notification-read-key-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"notificationIds\":[42,43]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].notificationId").value(42));
 
         verify(notificationApplicationService).markReadForCurrentAccount(CurrentUserResolverConfig.TEST_USER,
-                List.of(42L, 43L));
+                List.of(42L, 43L), "notification-read-key-1");
         verify(notificationApplicationService, never()).markRead(eq(999L), eq(List.of(42L, 43L)));
     }
 

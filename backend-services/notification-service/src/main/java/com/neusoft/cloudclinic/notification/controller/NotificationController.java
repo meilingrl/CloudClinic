@@ -12,6 +12,7 @@ import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -41,8 +42,9 @@ public class NotificationController {
 
     @PatchMapping("/read")
     public Result<List<NotificationResponse>> markRead(@CurrentUser CurrentUserInfo currentUser,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody MarkReadRequest request) {
         return Result.success(notificationApplicationService.markReadForCurrentAccount(currentUser,
-                request.notificationIds()));
+                request.notificationIds(), idempotencyKey));
     }
 }

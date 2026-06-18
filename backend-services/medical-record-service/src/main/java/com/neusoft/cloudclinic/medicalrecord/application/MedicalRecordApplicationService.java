@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.medicalrecord.application;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.domain.InboxEvent;
 import com.neusoft.cloudclinic.common.domain.InboxStatus;
@@ -56,18 +57,21 @@ public class MedicalRecordApplicationService {
     private final CaseArchiveReadinessRepository readinessRepository;
     private final InboxEventRepository inboxEventRepository;
     private final MedicalRecordOutboxEventPublisher outboxEventPublisher;
+    private final IdempotencyService idempotencyService;
     private final ObjectMapper objectMapper;
 
     public MedicalRecordApplicationService(MedicalRecordDraftRepository draftRepository,
             MedicalRecordRepository recordRepository, CaseArchiveRepository archiveRepository,
             CaseArchiveReadinessRepository readinessRepository, InboxEventRepository inboxEventRepository,
-            MedicalRecordOutboxEventPublisher outboxEventPublisher, ObjectMapper objectMapper) {
+            MedicalRecordOutboxEventPublisher outboxEventPublisher, IdempotencyService idempotencyService,
+            ObjectMapper objectMapper) {
         this.draftRepository = draftRepository;
         this.recordRepository = recordRepository;
         this.archiveRepository = archiveRepository;
         this.readinessRepository = readinessRepository;
         this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.idempotencyService = idempotencyService;
         this.objectMapper = objectMapper;
     }
 
@@ -177,7 +181,15 @@ public class MedicalRecordApplicationService {
     }
 
     @Transactional
-    public MedicalRecordResponse saveConfirmed(CurrentUserInfo currentUser, SaveMedicalRecordRequest request) {
+    public MedicalRecordResponse saveConfirmed(CurrentUserInfo currentUser, SaveMedicalRecordRequest request,
+            String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "MEDICAL_RECORD_SAVE",
+                "visit:" + request.visitCaseId() + ":operator:" + idempotencyPrincipal(currentUser),
+                new SaveIdempotencyRequest(idempotencyPrincipal(currentUser), request), MedicalRecordResponse.class,
+                () -> doSaveConfirmed(currentUser, request));
+    }
+
+    private MedicalRecordResponse doSaveConfirmed(CurrentUserInfo currentUser, SaveMedicalRecordRequest request) {
         recordRepository.findByVisitCaseId(request.visitCaseId()).ifPresent(existing -> {
             throw new BusinessException(ErrorCode.STATE_CONFLICT, "medical record already confirmed");
         });
@@ -241,7 +253,14 @@ public class MedicalRecordApplicationService {
     }
 
     @Transactional
-    public CaseArchiveResponse archive(CurrentUserInfo currentUser, ArchiveCaseRequest request) {
+    public CaseArchiveResponse archive(CurrentUserInfo currentUser, ArchiveCaseRequest request, String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "CASE_ARCHIVE",
+                "visit:" + request.visitCaseId() + ":operator:" + idempotencyPrincipal(currentUser),
+                new ArchiveIdempotencyRequest(idempotencyPrincipal(currentUser), request), CaseArchiveResponse.class,
+                () -> doArchive(currentUser, request));
+    }
+
+    private CaseArchiveResponse doArchive(CurrentUserInfo currentUser, ArchiveCaseRequest request) {
         CaseArchiveResponse checked = checkArchive(request.visitCaseId(), request.checklist());
         if (!checked.blocking().isEmpty()) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT, "case archive has blocking issues");
@@ -367,6 +386,22 @@ public class MedicalRecordApplicationService {
         return currentUser == null || currentUser.getStaffId() == null ? fallback : currentUser.getStaffId();
     }
 
+    private String idempotencyPrincipal(CurrentUserInfo currentUser) {
+        if (currentUser == null) {
+            return "anonymous";
+        }
+        if (currentUser.getAccountId() != null) {
+            return "account:" + currentUser.getAccountId();
+        }
+        if (currentUser.getStaffId() != null) {
+            return "staff:" + currentUser.getStaffId();
+        }
+        if (currentUser.getPatientId() != null) {
+            return "patient:" + currentUser.getPatientId();
+        }
+        return "anonymous";
+    }
+
     private void copyContent(MedicalRecordContentRequest content, MedicalRecordDraft target) {
         if (content == null) {
             return;
@@ -451,5 +486,11 @@ public class MedicalRecordApplicationService {
                 archive.getMedicalRecordId(), archive.getPatientId(), archive.getDoctorStaffId(), archive.getStatus(),
                 readIssues(archive.getBlockingJson()), readIssues(archive.getWarningJson()),
                 archive.getArchivedByStaffId(), archive.getArchivedAt(), archive.getVersion());
+    }
+
+    private record SaveIdempotencyRequest(String operator, SaveMedicalRecordRequest request) {
+    }
+
+    private record ArchiveIdempotencyRequest(String operator, ArchiveCaseRequest request) {
     }
 }

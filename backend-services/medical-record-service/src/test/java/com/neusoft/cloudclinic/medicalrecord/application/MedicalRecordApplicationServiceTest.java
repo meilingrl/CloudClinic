@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.domain.InboxEvent;
 import com.neusoft.cloudclinic.common.domain.InboxStatus;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
@@ -39,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -51,9 +53,10 @@ class MedicalRecordApplicationServiceTest {
     private final CaseArchiveReadinessRepository readinessRepository = mock(CaseArchiveReadinessRepository.class);
     private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final MedicalRecordOutboxEventPublisher outboxEventPublisher = mock(MedicalRecordOutboxEventPublisher.class);
+    private final IdempotencyService idempotencyService = mock(IdempotencyService.class);
     private final MedicalRecordApplicationService service = new MedicalRecordApplicationService(
             draftRepository, recordRepository, archiveRepository, readinessRepository, inboxEventRepository,
-            outboxEventPublisher, new ObjectMapper());
+            outboxEventPublisher, idempotencyService, new ObjectMapper());
 
     @Test
     void generateDraftCreatesOrUpdatesAiMedicalRecordDraft() {
@@ -147,7 +150,9 @@ class MedicalRecordApplicationServiceTest {
             return saved;
         });
 
-        var record = service.saveConfirmed(staffUser(), saveRequest());
+        stubIdempotency();
+
+        var record = service.saveConfirmed(staffUser(), saveRequest(), "medical-record-save-1");
 
         assertThat(record.id()).isEqualTo(201L);
         assertThat(record.status()).isEqualTo(MedicalRecordStatus.CONFIRMED);
@@ -226,8 +231,11 @@ class MedicalRecordApplicationServiceTest {
         when(archiveRepository.findByVisitCaseId(80001L)).thenReturn(Optional.empty());
         when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
+        stubIdempotency();
+
         assertThatThrownBy(() -> service.archive(staffUser(), new ArchiveCaseRequest(80001L,
-                new ArchiveChecklistRequest(false, false, true, true, true, false, false, false))))
+                new ArchiveChecklistRequest(false, false, true, true, true, false, false, false)),
+                "case-archive-blocking-1"))
                 .isInstanceOf(BusinessException.class);
     }
 
@@ -242,8 +250,11 @@ class MedicalRecordApplicationServiceTest {
                 .thenReturn(Optional.of(archive));
         when(archiveRepository.save(any(CaseArchive.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
+        stubIdempotency();
+
         var archived = service.archive(staffUser(), new ArchiveCaseRequest(80001L,
-                new ArchiveChecklistRequest(true, false, true, true, true, false, true, true)));
+                new ArchiveChecklistRequest(true, false, true, true, true, false, true, true)),
+                "case-archive-1");
 
         assertThat(archived.status()).isEqualTo(CaseArchiveStatus.ARCHIVED);
         assertThat(record.getStatus()).isEqualTo(MedicalRecordStatus.ARCHIVED);
@@ -329,5 +340,11 @@ class MedicalRecordApplicationServiceTest {
     private CurrentUserInfo staffUser() {
         return new CurrentUserInfo(2L, "DOCTOR", Set.of("DOCTOR"), null,
                 301L, 12L, 21L, "default", 1L, 1L);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubIdempotency() {
+        when(idempotencyService.execute(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> ((Supplier<Object>) invocation.getArgument(5)).get());
     }
 }

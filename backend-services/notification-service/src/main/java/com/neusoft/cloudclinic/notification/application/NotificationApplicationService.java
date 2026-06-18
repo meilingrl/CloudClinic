@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.notification.application;
 
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.notification.domain.NotificationCursor;
 import com.neusoft.cloudclinic.notification.domain.NotificationDelivery;
@@ -19,6 +20,7 @@ import com.neusoft.cloudclinic.notification.repository.NotificationRecordReposit
 import com.neusoft.cloudclinic.notification.ws.NotificationSessionRegistry;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -37,19 +39,27 @@ public class NotificationApplicationService {
     private final NotificationDeliveryRepository deliveryRepository;
     private final NotificationCursorRepository cursorRepository;
     private final NotificationSessionRegistry sessionRegistry;
+    private final IdempotencyService idempotencyService;
 
     public NotificationApplicationService(NotificationRecordRepository recordRepository,
             NotificationDeliveryRepository deliveryRepository,
             NotificationCursorRepository cursorRepository,
-            NotificationSessionRegistry sessionRegistry) {
+            NotificationSessionRegistry sessionRegistry, IdempotencyService idempotencyService) {
         this.recordRepository = recordRepository;
         this.deliveryRepository = deliveryRepository;
         this.cursorRepository = cursorRepository;
         this.sessionRegistry = sessionRegistry;
+        this.idempotencyService = idempotencyService;
     }
 
     @Transactional
-    public NotificationPublishResult handleNotificationRequested(NotificationRequestedEventRequest request) {
+    public NotificationPublishResult handleNotificationRequested(NotificationRequestedEventRequest request,
+            String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "NOTIFICATION_PUBLISH", publishBusinessKey(request),
+                request, NotificationPublishResult.class, () -> doHandleNotificationRequested(request));
+    }
+
+    private NotificationPublishResult doHandleNotificationRequested(NotificationRequestedEventRequest request) {
         validateSourceContract(request);
         List<String> topics = resolveTopics(request);
         String deduplicationKey = resolveDeduplicationKey(request);
@@ -88,8 +98,12 @@ public class NotificationApplicationService {
 
     @Transactional
     public List<NotificationResponse> markReadForCurrentAccount(CurrentUserInfo currentUser,
-            List<Long> notificationIds) {
-        return markRead(requireAccountId(currentUser), notificationIds);
+            List<Long> notificationIds, String idempotencyKey) {
+        Long accountId = requireAccountId(currentUser);
+        NotificationResponse[] responses = idempotencyService.execute(idempotencyKey, "NOTIFICATION_MARK_READ",
+                "account:" + accountId, new MarkReadIdempotencyRequest(accountId, notificationIds),
+                NotificationResponse[].class, () -> markRead(accountId, notificationIds).toArray(NotificationResponse[]::new));
+        return Arrays.asList(responses);
     }
 
     @Transactional
@@ -224,6 +238,16 @@ public class NotificationApplicationService {
                 : actionSourcePrefix(request) + actionSourceId(request);
     }
 
+    private String publishBusinessKey(NotificationRequestedEventRequest request) {
+        if (hasText(request.deduplicationKey())) {
+            return "dedup:" + request.deduplicationKey().trim();
+        }
+        if (hasText(request.sourceEventId())) {
+            return "event:" + request.sourceEventId().trim();
+        }
+        return actionSourcePrefix(request) + actionSourceId(request);
+    }
+
     private String actionSourcePrefix(NotificationRequestedEventRequest request) {
         return hasText(request.sourceCommandId()) ? "command:" : "action:";
     }
@@ -285,5 +309,8 @@ public class NotificationApplicationService {
 
     private String normalizeText(String value) {
         return hasText(value) ? value.trim() : null;
+    }
+
+    private record MarkReadIdempotencyRequest(Long accountId, List<Long> notificationIds) {
     }
 }

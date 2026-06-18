@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -37,8 +38,9 @@ public class MedicalRecordController {
 
     @PostMapping({"/api/medical-records", "/api/medical-record/save"})
     public Result<MedicalRecordResponse> save(@CurrentUser CurrentUserInfo currentUser,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody SaveMedicalRecordRequest request) {
-        return Result.success(medicalRecordApplicationService.saveConfirmed(currentUser, request));
+        return Result.success(medicalRecordApplicationService.saveConfirmed(currentUser, request, idempotencyKey));
     }
 
     @GetMapping({"/api/medical-records", "/api/medical-record/list"})
@@ -65,7 +67,8 @@ public class MedicalRecordController {
 
     @PostMapping("/api/case-archives/archive")
     public Result<CaseArchiveResponse> archive(@CurrentUser CurrentUserInfo currentUser,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody ArchiveCaseRequest request) {
-        return Result.success(medicalRecordApplicationService.archive(currentUser, request));
+        return Result.success(medicalRecordApplicationService.archive(currentUser, request, idempotencyKey));
     }
 }

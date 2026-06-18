@@ -26,6 +26,7 @@ import com.neusoft.cloudclinic.ai.repository.AiStreamFragmentRepository;
 import com.neusoft.cloudclinic.ai.repository.AiStreamSessionRepository;
 import com.neusoft.cloudclinic.ai.repository.PromptTemplateDefinitionRepository;
 import com.neusoft.cloudclinic.ai.dto.RagQueryResponse;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -33,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -44,19 +46,20 @@ class AiApplicationServiceTest {
     private final AiStreamFragmentRepository streamFragmentRepository = mock(AiStreamFragmentRepository.class);
     private final KnowledgeApplicationService knowledgeApplicationService = mock(KnowledgeApplicationService.class);
     private final AiOutboxEventPublisher outboxEventPublisher = mock(AiOutboxEventPublisher.class);
+    private final IdempotencyService idempotencyService = mock(IdempotencyService.class);
     private final Map<Long, AiInteractionRecord> records = new HashMap<>();
     private final Map<String, AiStreamSession> sessions = new HashMap<>();
     private final Map<Long, List<AiStreamFragment>> fragments = new HashMap<>();
     private final AiApplicationService service = new AiApplicationService(recordRepository, templateRepository,
             streamSessionRepository, streamFragmentRepository, knowledgeApplicationService, outboxEventPublisher,
-            new ObjectMapper());
+            idempotencyService, new ObjectMapper());
 
     @Test
     void allRequiredScenesCreateRecordAndReturnStableMockContract() {
         stubRepositories();
         for (AiScenario scenario : EnumSet.allOf(AiScenario.class)) {
             var response = service.invoke(new AiSceneRequest(scenario, "VISIT", "9001",
-                    1001L, 301L, Map.of("chiefComplaint", "咳嗽"), false));
+                    1001L, 301L, Map.of("chiefComplaint", "咳嗽"), false), "ai-invoke-" + scenario.name());
 
             assertThat(response.aiRecordId()).isNotNull();
             assertThat(response.scenario()).isEqualTo(scenario);
@@ -72,7 +75,7 @@ class AiApplicationServiceTest {
         stubRepositories();
 
         var response = service.invoke(new AiSceneRequest(AiScenario.TRIAGE, "PRE_CONSULTATION",
-                "pc-1", 1001L, null, Map.of(), false));
+                "pc-1", 1001L, null, Map.of(), false), "ai-invoke-rag-miss");
 
         assertThat(response.ragHit()).isFalse();
         assertThat(response.warnings()).contains("RAG_MISSED");
@@ -85,7 +88,7 @@ class AiApplicationServiceTest {
         stubRepositories();
 
         var response = service.invoke(new AiSceneRequest(AiScenario.PRESCRIPTION_REVIEW, "PRESCRIPTION",
-                "rx-1", 1001L, 301L, Map.of(), true));
+                "rx-1", 1001L, 301L, Map.of(), true), "ai-invoke-degraded");
 
         assertThat(response.status()).isEqualTo(AiCallStatus.DEGRADED);
         assertThat(response.mode()).isEqualTo(AiCallMode.DEGRADED);
@@ -98,23 +101,27 @@ class AiApplicationServiceTest {
         when(templateRepository.findFirstByScenarioAndActiveTrueOrderByIdDesc(AiScenario.TRIAGE))
                 .thenReturn(Optional.empty());
 
+        stubIdempotency();
+
         assertThatThrownBy(() -> service.invoke(new AiSceneRequest(AiScenario.TRIAGE, null,
-                null, null, null, Map.of(), false))).isInstanceOf(BusinessException.class);
+                null, null, null, Map.of(), false), "ai-invoke-missing-template"))
+                .isInstanceOf(BusinessException.class);
     }
 
     @Test
     void streamSessionAppendsChunksAndWritesFinalBackToRecord() {
         stubRepositories();
         var created = service.createStreamSession(new AiStreamCreateRequest(AiScenario.MEDICAL_RECORD_DRAFT,
-                "VISIT", "9001", 1001L, 301L, Map.of("source", "visit snapshot")));
+                "VISIT", "9001", 1001L, 301L, Map.of("source", "visit snapshot")), "ai-stream-create-1");
 
         assertThat(created.status()).isEqualTo(AiStreamStatus.OPEN);
 
-        var afterFirst = service.appendChunk(created.streamSessionNo(), new AiStreamChunkRequest("主诉：咳嗽。", false));
+        var afterFirst = service.appendChunk(created.streamSessionNo(), new AiStreamChunkRequest("主诉：咳嗽。", false),
+                "ai-stream-chunk-1");
         assertThat(afterFirst.chunks()).hasSize(1);
 
         var completed = service.appendChunk(created.streamSessionNo(), new AiStreamChunkRequest("诊断待确认。", true),
-                "trace-ai-stream-1");
+                "trace-ai-stream-1", "ai-stream-chunk-2");
 
         assertThat(completed.status()).isEqualTo(AiStreamStatus.COMPLETED);
         assertThat(completed.finalResult()).isEqualTo("主诉：咳嗽。诊断待确认。");
@@ -126,6 +133,7 @@ class AiApplicationServiceTest {
     }
 
     private void stubRepositories() {
+        stubIdempotency();
         for (AiScenario scenario : AiScenario.values()) {
             when(templateRepository.findFirstByScenarioAndActiveTrueOrderByIdDesc(scenario))
                     .thenReturn(Optional.of(template(scenario)));
@@ -163,6 +171,12 @@ class AiApplicationServiceTest {
         });
         when(streamFragmentRepository.findByStreamSessionIdOrderBySequenceNoAsc(any(Long.class)))
                 .thenAnswer(invocation -> List.copyOf(fragments.getOrDefault(invocation.getArgument(0), List.of())));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubIdempotency() {
+        when(idempotencyService.execute(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> ((Supplier<Object>) invocation.getArgument(5)).get());
     }
 
     private PromptTemplateDefinition template(AiScenario scenario) {

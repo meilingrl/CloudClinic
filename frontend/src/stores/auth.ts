@@ -76,6 +76,8 @@ export const useAuthStore = defineStore('auth', {
         if (this.profile?.accessToken || localStorage.getItem('clinic.accessToken')) {
           await authApi.logout()
         }
+      } catch {
+        // Local logout must complete even if backend refresh-token revocation is unavailable.
       } finally {
         this.clearLocalSession()
       }

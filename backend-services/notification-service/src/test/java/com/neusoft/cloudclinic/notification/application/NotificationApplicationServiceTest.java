@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.times;
 
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.notification.domain.NotificationDelivery;
@@ -25,6 +26,7 @@ import com.neusoft.cloudclinic.notification.ws.NotificationSessionRegistry;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Pageable;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -35,8 +37,9 @@ class NotificationApplicationServiceTest {
     private final NotificationDeliveryRepository deliveryRepository = mock(NotificationDeliveryRepository.class);
     private final NotificationCursorRepository cursorRepository = mock(NotificationCursorRepository.class);
     private final NotificationSessionRegistry sessionRegistry = mock(NotificationSessionRegistry.class);
+    private final IdempotencyService idempotencyService = mock(IdempotencyService.class);
     private final NotificationApplicationService service = new NotificationApplicationService(
-            recordRepository, deliveryRepository, cursorRepository, sessionRegistry);
+            recordRepository, deliveryRepository, cursorRepository, sessionRegistry, idempotencyService);
 
     @Test
     void handleNotificationRequestedStoresAndPushesTopics() {
@@ -48,8 +51,9 @@ class NotificationApplicationServiceTest {
         });
         when(deliveryRepository.save(any(NotificationDelivery.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(sessionRegistry.push(any(), any())).thenReturn(2);
+        stubIdempotency();
 
-        var result = service.handleNotificationRequested(request());
+        var result = service.handleNotificationRequested(request(), "notification-publish-1");
 
         assertThat(result.notificationId()).isEqualTo(42L);
         assertThat(result.created()).isTrue();
@@ -67,8 +71,9 @@ class NotificationApplicationServiceTest {
         NotificationRecord existing = new NotificationRecord();
         ReflectionTestUtils.setField(existing, "id", 42L);
         when(recordRepository.findByDeduplicationKey("event:event-1")).thenReturn(Optional.of(existing));
+        stubIdempotency();
 
-        var result = service.handleNotificationRequested(request());
+        var result = service.handleNotificationRequested(request(), "notification-publish-2");
 
         assertThat(result.notificationId()).isEqualTo(42L);
         assertThat(result.created()).isFalse();
@@ -80,7 +85,9 @@ class NotificationApplicationServiceTest {
                 "command-1", null, "billing-service", null, 7L, null, null, null,
                 "title", "content", "INFO", null, null, null);
 
-        assertThatThrownBy(() -> service.handleNotificationRequested(bad))
+        stubIdempotency();
+
+        assertThatThrownBy(() -> service.handleNotificationRequested(bad, "notification-publish-bad-1"))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
     }
@@ -91,7 +98,9 @@ class NotificationApplicationServiceTest {
                 "billing-service", null, 7L, null, null, null,
                 "title", "content", "INFO", null, null, null);
 
-        assertThatThrownBy(() -> service.handleNotificationRequested(bad))
+        stubIdempotency();
+
+        assertThatThrownBy(() -> service.handleNotificationRequested(bad, "notification-publish-bad-2"))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
     }
@@ -102,7 +111,9 @@ class NotificationApplicationServiceTest {
                 "billing-service", null, 7L, null, null, null,
                 "title", "content", "INFO", null, null, null);
 
-        assertThatThrownBy(() -> service.handleNotificationRequested(bad))
+        stubIdempotency();
+
+        assertThatThrownBy(() -> service.handleNotificationRequested(bad, "notification-publish-bad-3"))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
     }
@@ -113,7 +124,9 @@ class NotificationApplicationServiceTest {
                 null, null, "billing-service", "AI_HIGH_RISK", 7L, null, null, null,
                 "AI 高风险", "高风险处方", "CRITICAL", "AI", "risk-1", null);
 
-        assertThatThrownBy(() -> service.handleNotificationRequested(bad))
+        stubIdempotency();
+
+        assertThatThrownBy(() -> service.handleNotificationRequested(bad, "notification-publish-bad-4"))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
     }
@@ -129,8 +142,9 @@ class NotificationApplicationServiceTest {
         var request = new NotificationRequestedEventRequest("ai-risk-1", "AiHighRiskDetectedEvent",
                 null, null, "ai-service", "AI_HIGH_RISK", 7L, null, null, null,
                 "AI 高风险", "处方存在高风险", "CRITICAL", "AI", "risk-1", null);
+        stubIdempotency();
 
-        var result = service.handleNotificationRequested(request);
+        var result = service.handleNotificationRequested(request, "notification-publish-ai-risk");
 
         assertThat(result.notificationId()).isEqualTo(99L);
         verify(recordRepository).save(org.mockito.ArgumentMatchers.argThat(record ->
@@ -177,8 +191,9 @@ class NotificationApplicationServiceTest {
         NotificationRecord record = notification(42L, 7L);
         when(recordRepository.findById(42L)).thenReturn(Optional.of(record));
         when(cursorRepository.findByAccountId(7L)).thenReturn(Optional.empty());
+        stubIdempotency();
 
-        var responses = service.markReadForCurrentAccount(currentUser(7L), List.of(42L));
+        var responses = service.markReadForCurrentAccount(currentUser(7L), List.of(42L), "notification-read-1");
 
         assertThat(responses).hasSize(1);
         assertThat(record.getStatus()).isEqualTo(NotificationStatus.READ);
@@ -206,5 +221,11 @@ class NotificationApplicationServiceTest {
         record.setSeverity(NotificationSeverity.INFO);
         record.setStatus(NotificationStatus.UNREAD);
         return record;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubIdempotency() {
+        when(idempotencyService.execute(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> ((Supplier<Object>) invocation.getArgument(5)).get());
     }
 }

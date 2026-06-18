@@ -1,5 +1,6 @@
 package com.neusoft.cloudclinic.ops.application;
 
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.ops.config.OpsTargetProperties;
@@ -18,12 +19,14 @@ public class OpsAggregationService {
     private final OpsTargetProperties properties;
     private final OpsDownstreamClient downstreamClient;
     private final OpsAuditService auditService;
+    private final IdempotencyService idempotencyService;
 
     public OpsAggregationService(OpsTargetProperties properties, OpsDownstreamClient downstreamClient,
-            OpsAuditService auditService) {
+            OpsAuditService auditService, IdempotencyService idempotencyService) {
         this.properties = properties;
         this.downstreamClient = downstreamClient;
         this.auditService = auditService;
+        this.idempotencyService = idempotencyService;
     }
 
     public OpsAggregateResponse aggregate(OpsEventStream stream, String traceId, OpsActorContext actor) {
@@ -46,6 +49,16 @@ public class OpsAggregationService {
 
     private OpsCommandResponse command(OpsEventStream stream, Long eventId, String action, OpsCommandRequest request,
             String traceId, String idempotencyKey, OpsActorContext actor) {
+        CommandIdempotencyRequest idempotencyRequest = new CommandIdempotencyRequest(stream.pathSegment(), eventId,
+                action, request, traceId, actor);
+        return idempotencyService.execute(idempotencyKey, "OPS_EVENT_" + action.toUpperCase(),
+                request.serviceName() + ":" + stream.pathSegment() + ":" + eventId,
+                idempotencyRequest, OpsCommandResponse.class,
+                () -> executeCommand(stream, eventId, action, request, traceId, idempotencyKey, actor));
+    }
+
+    private OpsCommandResponse executeCommand(OpsEventStream stream, Long eventId, String action,
+            OpsCommandRequest request, String traceId, String idempotencyKey, OpsActorContext actor) {
         OpsTargetProperties.Target target = findTarget(request.serviceName());
         OpsCommandResponse response;
         if (!target.isEnabled()) {
@@ -67,5 +80,9 @@ public class OpsAggregationService {
 
     public List<String> targetServiceNames() {
         return properties.getTargets().stream().map(OpsTargetProperties.Target::getServiceName).toList();
+    }
+
+    private record CommandIdempotencyRequest(String stream, Long eventId, String action, OpsCommandRequest request,
+            String traceId, OpsActorContext actor) {
     }
 }

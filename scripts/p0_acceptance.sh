@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/deliverables/acceptance}"
 GATEWAY_URL="${GATEWAY_URL:-http://127.0.0.1:8080}"
-MODE="${MODE:-auto}"
+MODE="${MODE:-live}"
 TS="$(date +%Y%m%d%H%M%S)"
 LOG_FILE="$OUT_DIR/p0_acceptance_$TS.md"
 STRICT_LIVE="${STRICT_LIVE:-1}"
@@ -13,6 +13,8 @@ PATIENT_PHONE="${PATIENT_PHONE:-13800000000}"
 PATIENT_PASSWORD="${PATIENT_PASSWORD:-password}"
 DOCTOR_USERNAME="${DOCTOR_USERNAME:-doctor_demo}"
 DOCTOR_PASSWORD="${DOCTOR_PASSWORD:-password}"
+ADMIN_USERNAME="${ADMIN_USERNAME:-admin_demo}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-password}"
 
 mkdir -p "$OUT_DIR"
 
@@ -81,14 +83,16 @@ request() {
   local tmp
   tmp="$(mktemp)"
   local status
+  local headers=(-H "Idempotency-Key: acceptance-$TS-$RANDOM")
   if [[ -n "$body" ]]; then
     status="$(curl -s -o "$tmp" -w "%{http_code}" -X "$method" "$GATEWAY_URL$path" \
       -H "Content-Type: application/json" \
-      -H "Idempotency-Key: acceptance-$TS-$RANDOM" \
+      "${headers[@]}" \
       ${token:+-H "Authorization: Bearer $token"} \
       --data "$body" || true)"
   else
     status="$(curl -s -o "$tmp" -w "%{http_code}" -X "$method" "$GATEWAY_URL$path" \
+      "${headers[@]}" \
       ${token:+-H "Authorization: Bearer $token"} || true)"
   fi
   LAST_STATUS="$status"
@@ -121,6 +125,19 @@ require_value() {
     return 0
   fi
   append "- $step: missing required $name"
+  STEP_FAILURES=$((STEP_FAILURES + 1))
+  return 1
+}
+
+require_empty_value() {
+  local step="$1"
+  local name="$2"
+  local value="$3"
+  if [[ -z "$value" ]]; then
+    append "- $step: $name is empty as expected"
+    return 0
+  fi
+  append "- $step: expected empty $name but got $value"
   STEP_FAILURES=$((STEP_FAILURES + 1))
   return 1
 }
@@ -198,6 +215,12 @@ run_live() {
   local doctor_token
   doctor_token="$(json_value "$LAST_BODY_FILE" data.accessToken)"
   require_value "doctor login" "accessToken" "$doctor_token" || true
+
+  request POST /api/auth/login "{\"username\":\"$ADMIN_USERNAME\",\"password\":\"$ADMIN_PASSWORD\",\"loginType\":\"STAFF\",\"activeRole\":\"ADMIN\"}"
+  assert_success "admin login" "/api/auth/login" || true
+  local admin_token
+  admin_token="$(json_value "$LAST_BODY_FILE" data.accessToken)"
+  require_value "admin login" "accessToken" "$admin_token" || true
 
   request POST /api/patient/pre-consultations "{\"chiefComplaint\":\"cough and fever\",\"symptomDescription\":\"cough for two days with low fever\",\"medicalHistory\":\"none\",\"visitPurpose\":\"outpatient assessment\"}" "$patient_token"
   assert_success "pre consultation create" "/api/patient/pre-consultations" || true
@@ -356,19 +379,43 @@ run_live() {
     assert_success "medical record save" "/api/medical-records" || true
     record_id="$(json_value "$LAST_BODY_FILE" data.id)"
     require_value "medical record save" "recordId" "$record_id" || true
+    request POST "/api/case-archives/check?visitCaseId=$visit_case_id" "{\"paymentCompleted\":true,\"refundInProgress\":false,\"medicalTechResultCompleted\":true,\"treatmentCompleted\":true,\"dispenseCompleted\":true,\"notificationFailed\":false,\"aiDegraded\":true,\"ragMissed\":false}" "$doctor_token"
+    assert_success "case archive readiness check" "/api/case-archives/check" || true
+    local blocking_code
+    blocking_code="$(json_value "$LAST_BODY_FILE" data.blocking.0.code)"
+    require_empty_value "case archive readiness check" "blocking[0].code" "$blocking_code" || true
     request POST /api/case-archives/archive "{\"visitCaseId\":$visit_case_id,\"checklist\":{\"paymentCompleted\":true,\"refundInProgress\":false,\"medicalTechResultCompleted\":true,\"treatmentCompleted\":true,\"dispenseCompleted\":true,\"notificationFailed\":false,\"aiDegraded\":true,\"ragMissed\":false}}" "$doctor_token"
     assert_success "case archive" "/api/case-archives/archive" || true
   fi
 
   request GET /api/notifications/pull "" "$patient_token"
   assert_success "notification pull fallback" "/api/notifications/pull" || true
+  local notification_cursor
+  notification_cursor="$(json_value "$LAST_BODY_FILE" data.nextCursor)"
+  require_value "notification pull fallback" "nextCursor" "$notification_cursor" || true
   request POST /api/ai/stream-sessions "{\"scenario\":\"MEDICAL_RECORD_DRAFT\",\"businessType\":\"VISIT_CASE\",\"businessId\":\"${visit_case_id:-p0}\",\"patientId\":${patient_id:-null},\"operatorStaffId\":${doctor_staff_id:-null},\"input\":{\"chiefComplaint\":\"cough and fever\"}}" "$doctor_token"
   assert_success "AI stream session" "/api/ai/stream-sessions" || true
   local stream_no
   stream_no="$(json_value "$LAST_BODY_FILE" data.streamSessionNo)"
   if [[ -n "$stream_no" ]]; then
+    request POST "/api/ai/stream-sessions/$stream_no/chunks" "{\"content\":\"chief complaint: cough. \",\"finalChunk\":false}" "$doctor_token"
+    assert_success "AI stream chunk" "/api/ai/stream-sessions/{sessionNo}/chunks" || true
+    request POST "/api/ai/stream-sessions/$stream_no/chunks" "{\"content\":\"final diagnosis draft.\",\"finalChunk\":true}" "$doctor_token"
+    assert_success "AI stream final chunk" "/api/ai/stream-sessions/{sessionNo}/chunks" || true
+    local ai_final
+    ai_final="$(json_value "$LAST_BODY_FILE" data.finalResult)"
+    require_value "AI stream final chunk" "finalResult" "$ai_final" || true
     request GET "/api/ai/stream-sessions/$stream_no/events" "" "$doctor_token"
     record "AI SSE events" "/api/ai/stream-sessions/{sessionNo}/events" "LIVE_PROBE HTTP_$LAST_STATUS"
+  fi
+
+  if [[ -n "${admin_token:-}" ]]; then
+    request GET /api/ops/events/outbox "" "$admin_token"
+    assert_success "ops outbox aggregate" "/api/ops/events/outbox" || true
+    request GET /api/ops/events/inbox "" "$admin_token"
+    assert_success "ops inbox aggregate" "/api/ops/events/inbox" || true
+    request GET /api/ops/events/dead-letters "" "$admin_token"
+    assert_success "ops dead-letter aggregate" "/api/ops/events/dead-letters" || true
   fi
 }
 
@@ -379,10 +426,9 @@ if [[ "$MODE" == "mock" ]]; then
   exit 0
 fi
 
-request GET /actuator/health
-if [[ "$MODE" == "auto" && "$LAST_STATUS" == "000" ]]; then
-  run_mock
-  exit 0
+if [[ "$MODE" == "auto" ]]; then
+  append ""
+  append "MODE=auto is deprecated for acceptance pass/fail. Running strict live; use MODE=mock explicitly for offline material."
 fi
 
 run_live
