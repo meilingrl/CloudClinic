@@ -15,7 +15,9 @@ public class GatewayAuthProperties {
             "/v3/api-docs",
             "/v3/api-docs/**",
             "/api/auth/login",
-            "/api/auth/refresh"));
+            "/api/auth/refresh",
+            "/api/patient/login",
+            "/api/patient/register"));
     private String streamEventsPattern = "/api/ai/stream-sessions/{id}/events";
     private String streamAccessTokenParam = "streamAccessToken";
     private String notificationWebSocketPath = "/ws/notifications";

@@ -1,0 +1,4 @@
+/root/work/backend-services/ai-service/src/test/java/com/neusoft/cloudclinic/ai/application/AiApplicationServiceTest.java
+/root/work/backend-services/ai-service/src/test/java/com/neusoft/cloudclinic/ai/application/AiServiceApplicationTest.java
+/root/work/backend-services/ai-service/src/test/java/com/neusoft/cloudclinic/ai/application/KnowledgeApplicationServiceTest.java
+/root/work/backend-services/ai-service/src/test/java/com/neusoft/cloudclinic/ai/security/ServiceTokenGuardTest.java

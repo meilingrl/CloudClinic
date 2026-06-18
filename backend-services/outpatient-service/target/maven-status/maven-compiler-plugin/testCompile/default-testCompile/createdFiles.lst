@@ -1,0 +1,3 @@
+com/neusoft/cloudclinic/outpatient/application/OutpatientServiceApplicationTest.class
+com/neusoft/cloudclinic/outpatient/application/OutpatientApplicationServiceTest.class
+com/neusoft/cloudclinic/outpatient/security/ServiceTokenGuardTest.class

@@ -1,0 +1,3 @@
+/root/work/backend-services/pharmacy-service/src/test/java/com/neusoft/cloudclinic/pharmacy/application/PharmacyApplicationServiceTest.java
+/root/work/backend-services/pharmacy-service/src/test/java/com/neusoft/cloudclinic/pharmacy/application/PharmacyServiceApplicationTest.java
+/root/work/backend-services/pharmacy-service/src/test/java/com/neusoft/cloudclinic/pharmacy/security/ServiceTokenGuardTest.java

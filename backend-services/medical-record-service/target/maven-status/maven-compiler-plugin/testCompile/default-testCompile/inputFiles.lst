@@ -1,0 +1,3 @@
+/root/work/backend-services/medical-record-service/src/test/java/com/neusoft/cloudclinic/medicalrecord/application/MedicalRecordApplicationServiceTest.java
+/root/work/backend-services/medical-record-service/src/test/java/com/neusoft/cloudclinic/medicalrecord/application/MedicalRecordServiceApplicationTest.java
+/root/work/backend-services/medical-record-service/src/test/java/com/neusoft/cloudclinic/medicalrecord/security/ServiceTokenGuardTest.java

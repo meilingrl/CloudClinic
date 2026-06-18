@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: com.neusoft.cloudclinic.auth.application.AuthApplicationServiceTest
 -------------------------------------------------------------------------------
-Tests run: 23, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.276 s -- in com.neusoft.cloudclinic.auth.application.AuthApplicationServiceTest
+Tests run: 23, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.235 s -- in com.neusoft.cloudclinic.auth.application.AuthApplicationServiceTest

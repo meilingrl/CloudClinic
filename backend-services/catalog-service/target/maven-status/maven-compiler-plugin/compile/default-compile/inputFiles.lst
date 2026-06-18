@@ -1,5 +1,6 @@
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/CatalogServiceApplication.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/application/CatalogMappingSupport.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/application/CatalogOutboxEventPublisher.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/application/CatalogQueryService.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/application/DepartmentApplicationService.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/application/DoctorQueryService.java
@@ -31,6 +32,9 @@
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/PrescriptionTemplate.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/PrescriptionTemplateItem.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/ScheduleStatus.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/ScheduleSuggestionDraft.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/ScheduleSuggestionItem.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/ScheduleSuggestionStatus.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/ScheduleTimeSlot.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/StaffProfile.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/domain/StaffRole.java
@@ -52,7 +56,10 @@
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/ReservePreviewResponse.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/ScheduleRequest.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/ScheduleSnapshotResponse.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/ScheduleSuggestionApplyRequest.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/ScheduleSuggestionCreateRequest.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/ScheduleSuggestionItemResponse.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/ScheduleSuggestionResponse.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/StaffRequest.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/dto/StaffResponse.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/infrastructure/auth/AuthServiceClient.java
@@ -66,6 +73,8 @@
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/repository/MedicineCatalogRepository.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/repository/PrescriptionTemplateItemRepository.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/repository/PrescriptionTemplateRepository.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/repository/ScheduleSuggestionDraftRepository.java
+/root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/repository/ScheduleSuggestionItemRepository.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/repository/StaffProfileRepository.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/security/CatalogAuthenticationToken.java
 /root/work/backend-services/catalog-service/src/main/java/com/neusoft/cloudclinic/catalog/security/CatalogJwtAuthenticationFilter.java

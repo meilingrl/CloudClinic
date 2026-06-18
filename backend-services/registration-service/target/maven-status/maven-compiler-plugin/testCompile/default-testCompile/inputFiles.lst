@@ -1,0 +1,3 @@
+/root/work/backend-services/registration-service/src/test/java/com/neusoft/cloudclinic/registration/application/RegistrationApplicationServiceTest.java
+/root/work/backend-services/registration-service/src/test/java/com/neusoft/cloudclinic/registration/infrastructure/billing/BillingServiceClientTest.java
+/root/work/backend-services/registration-service/src/test/java/com/neusoft/cloudclinic/registration/security/ServiceTokenGuardTest.java

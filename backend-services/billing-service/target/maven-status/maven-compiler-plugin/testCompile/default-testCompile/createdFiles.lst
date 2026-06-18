@@ -1,0 +1,3 @@
+com/neusoft/cloudclinic/billing/application/BillingServiceApplicationTest.class
+com/neusoft/cloudclinic/billing/application/BillingApplicationServiceTest.class
+com/neusoft/cloudclinic/billing/security/ServiceTokenGuardTest.class

@@ -46,6 +46,58 @@ class GatewayAuthenticationFilterTest {
     }
 
     @Test
+    @DisplayName("患者兼容登录公开路径放行")
+    void patientLoginBypassesAuthentication() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/patient/login"));
+        AtomicBoolean called = new AtomicBoolean(false);
+
+        filter.filter(exchange, serverWebExchange -> {
+            called.set(true);
+            return reactor.core.publisher.Mono.empty();
+        }).block();
+
+        assertThat(called).isTrue();
+        assertThat(exchange.getResponse().getStatusCode()).isNull();
+    }
+
+    @Test
+    @DisplayName("患者兼容注册公开路径放行")
+    void patientRegisterBypassesAuthentication() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/patient/register"));
+        AtomicBoolean called = new AtomicBoolean(false);
+
+        filter.filter(exchange, serverWebExchange -> {
+            called.set(true);
+            return reactor.core.publisher.Mono.empty();
+        }).block();
+
+        assertThat(called).isTrue();
+        assertThat(exchange.getResponse().getStatusCode()).isNull();
+    }
+
+    @Test
+    @DisplayName("患者资料接口匿名访问仍返回 401")
+    void patientInfoStillRequiresAuthentication() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/patient/info"));
+        AtomicBoolean called = new AtomicBoolean(false);
+
+        filter.filter(exchange, serverWebExchange -> {
+            called.set(true);
+            return reactor.core.publisher.Mono.empty();
+        }).block();
+
+        assertThat(called).isFalse();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    @DisplayName("默认公开路径包含患者兼容入口")
+    void defaultPublicPathsContainPatientCompatEntrypoints() {
+        assertThat(new GatewayAuthProperties().getPublicPaths())
+                .contains("/api/patient/login", "/api/patient/register");
+    }
+
+    @Test
     @DisplayName("SSE events 特例 GET 请求无 Authorization 也放行")
     void sseBypassesAuthentication() {
         MockServerWebExchange exchange = MockServerWebExchange.from(

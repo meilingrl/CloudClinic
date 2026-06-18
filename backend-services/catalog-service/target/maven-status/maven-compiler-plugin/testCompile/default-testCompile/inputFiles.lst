@@ -1,6 +1,7 @@
 /root/work/backend-services/catalog-service/src/test/java/com/neusoft/cloudclinic/catalog/CatalogModuleDependencyIsolationTest.java
 /root/work/backend-services/catalog-service/src/test/java/com/neusoft/cloudclinic/catalog/CatalogServiceApplicationTest.java
 /root/work/backend-services/catalog-service/src/test/java/com/neusoft/cloudclinic/catalog/application/ScheduleApplicationServiceTest.java
+/root/work/backend-services/catalog-service/src/test/java/com/neusoft/cloudclinic/catalog/application/ScheduleSuggestionApplicationServiceTest.java
 /root/work/backend-services/catalog-service/src/test/java/com/neusoft/cloudclinic/catalog/application/StaffApplicationServiceTest.java
 /root/work/backend-services/catalog-service/src/test/java/com/neusoft/cloudclinic/catalog/config/AuthClientPropertiesTest.java
 /root/work/backend-services/catalog-service/src/test/java/com/neusoft/cloudclinic/catalog/config/Knife4jConfigTest.java

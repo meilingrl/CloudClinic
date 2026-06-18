@@ -1,0 +1,3 @@
+/root/work/backend-services/treatment-service/src/test/java/com/neusoft/cloudclinic/treatment/application/TreatmentApplicationServiceTest.java
+/root/work/backend-services/treatment-service/src/test/java/com/neusoft/cloudclinic/treatment/application/TreatmentServiceApplicationTest.java
+/root/work/backend-services/treatment-service/src/test/java/com/neusoft/cloudclinic/treatment/security/ServiceTokenGuardTest.java

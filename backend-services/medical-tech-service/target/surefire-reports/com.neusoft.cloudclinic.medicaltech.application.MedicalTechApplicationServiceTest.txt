@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.neusoft.cloudclinic.medicaltech.application.MedicalTechApplicationServiceTest
+-------------------------------------------------------------------------------
+Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.650 s -- in com.neusoft.cloudclinic.medicaltech.application.MedicalTechApplicationServiceTest

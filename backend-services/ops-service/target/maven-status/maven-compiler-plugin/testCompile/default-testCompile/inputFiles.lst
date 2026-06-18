@@ -1,0 +1,5 @@
+/root/work/backend-services/ops-service/src/test/java/com/neusoft/cloudclinic/ops/OpsServiceApplicationTest.java
+/root/work/backend-services/ops-service/src/test/java/com/neusoft/cloudclinic/ops/application/OpsAggregationServiceTest.java
+/root/work/backend-services/ops-service/src/test/java/com/neusoft/cloudclinic/ops/config/OpsTargetPropertiesTest.java
+/root/work/backend-services/ops-service/src/test/java/com/neusoft/cloudclinic/ops/infrastructure/OpsDownstreamClientTest.java
+/root/work/backend-services/ops-service/src/test/java/com/neusoft/cloudclinic/ops/security/ServiceTokenGuardTest.java
