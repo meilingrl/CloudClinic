@@ -79,7 +79,8 @@ class OutpatientAuthorizationIntegrationTest {
         assertThat(initial.visitCaseId()).isEqualTo(assigned.getId());
         assertThat(initialRepository.findByVisitCaseId(assigned.getId())).isPresent();
         assertThatThrownBy(() -> service.confirmMedicalOrder(doctorUser(21L, 12L), otherDoctor.getId(),
-                new ConfirmMedicalOrderRequest(MedicalOrderType.EXAMINATION, 6001L, "胸部CT", 1, "必要时复查")))
+                new ConfirmMedicalOrderRequest(MedicalOrderType.EXAMINATION, 6001L, "胸部CT", 1, "必要时复查"),
+                "idem-order-auth"))
                 .isInstanceOf(BusinessException.class);
         assertThat(medicalOrderRepository.findByVisitCaseIdOrderByIdAsc(otherDoctor.getId())).isEmpty();
         assertThat(outboxEventRepository.findAll()).isEmpty();

@@ -1,5 +1,7 @@
 package com.neusoft.cloudclinic.registration.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.registration.domain.QueueTicket;
@@ -35,6 +37,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import java.util.function.Supplier;
 import org.mockito.ArgumentCaptor;
 
 class RegistrationApplicationServiceTest {
@@ -45,9 +48,17 @@ class RegistrationApplicationServiceTest {
     private final CatalogServiceClient catalogServiceClient = mock(CatalogServiceClient.class);
     private final PatientServiceClient patientServiceClient = mock(PatientServiceClient.class);
     private final RegistrationOutboxEventPublisher outboxEventPublisher = mock(RegistrationOutboxEventPublisher.class);
+    private final IdempotencyService idempotencyService = mock(IdempotencyService.class);
     private final RegistrationApplicationService service = new RegistrationApplicationService(registrationRepository,
             queueTicketRepository, billingServiceClient, catalogServiceClient, patientServiceClient,
-            outboxEventPublisher);
+            outboxEventPublisher, idempotencyService, new ObjectMapper().findAndRegisterModules());
+
+    RegistrationApplicationServiceTest() {
+        when(idempotencyService.execute(any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Supplier<?> supplier = invocation.getArgument(5);
+            return supplier.get();
+        });
+    }
 
     @Test
     void createCreatesBillAndBindsPreConsultation() {
@@ -61,7 +72,7 @@ class RegistrationApplicationServiceTest {
         when(billingServiceClient.createRegistrationBill(any(), any()))
                 .thenReturn(new CreateChargeBillResult(99L, "UNPAID", true));
 
-        var response = service.create(patientUser(), createRequest());
+        var response = service.create(patientUser(), createRequest(), "idem-create-1");
 
         assertThat(response.patientId()).isEqualTo(7L);
         assertThat(response.status()).isEqualTo(RegistrationStatus.WAITING_PAYMENT);
@@ -87,7 +98,7 @@ class RegistrationApplicationServiceTest {
         when(catalogServiceClient.reserveSchedule(eq(2L), any(), eq(null)))
                 .thenReturn(new ReserveCatalogScheduleResult(false, "剩余号源不足", null));
 
-        assertThatThrownBy(() -> service.create(patientUser(), createRequest()))
+        assertThatThrownBy(() -> service.create(patientUser(), createRequest(), "idem-create-1"))
                 .isInstanceOf(BusinessException.class);
 
         verify(registrationRepository, never()).save(any());
@@ -160,7 +171,7 @@ class RegistrationApplicationServiceTest {
                 3L, LocalDate.now(), QueueTicketStatus.WAITING)).thenReturn(List.of(ticket));
         when(registrationRepository.findById(10L)).thenReturn(Optional.of(paidTargetRegistration()));
 
-        var response = service.callNext(doctorUser(), 3L, LocalDate.now());
+        var response = service.callNext(doctorUser(), 3L, LocalDate.now(), "idem-call-next-1");
 
         assertThat(response.status()).isEqualTo(QueueTicketStatus.CALLED);
         assertThat(ticket.getCalledAt()).isNotNull();
@@ -172,14 +183,14 @@ class RegistrationApplicationServiceTest {
     void skipRejectsTicketThatWasNotCalled() {
         when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(queueTicket(QueueTicketStatus.WAITING)));
 
-        assertThatThrownBy(() -> service.skip(doctorUser(), 21L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.skip(doctorUser(), 21L, "idem-skip-1")).isInstanceOf(BusinessException.class);
     }
 
     @Test
     void patientCannotAdvanceQueueTicket() {
         when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(queueTicket(QueueTicketStatus.CALLED)));
 
-        assertThatThrownBy(() -> service.accept(patientUser(), 21L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.accept(patientUser(), 21L, "idem-accept-1")).isInstanceOf(BusinessException.class);
 
         verify(outboxEventPublisher, never()).publish(eq("QueueChangedEvent"), eq("QueueTicket"), any(),
                 any(), eq("registration.queue.changed.v1"), any());
@@ -191,7 +202,7 @@ class RegistrationApplicationServiceTest {
         when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(ticket));
         when(registrationRepository.findById(10L)).thenReturn(Optional.of(paidTargetRegistration()));
 
-        var response = service.skip(nurseUser(), 21L);
+        var response = service.skip(nurseUser(), 21L, "idem-skip-2");
 
         assertThat(response.status()).isEqualTo(QueueTicketStatus.SKIPPED);
         verify(outboxEventPublisher).publish(eq("QueueChangedEvent"), eq("QueueTicket"), eq(21L),
@@ -202,7 +213,7 @@ class RegistrationApplicationServiceTest {
     void doctorCannotCallOtherDoctorTicket() {
         when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(queueTicket(QueueTicketStatus.WAITING)));
 
-        assertThatThrownBy(() -> service.call(otherDoctorUser(), 21L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.call(otherDoctorUser(), 21L, "idem-call-1")).isInstanceOf(BusinessException.class);
 
         verify(outboxEventPublisher, never()).publish(eq("QueueChangedEvent"), eq("QueueTicket"), any(),
                 any(), eq("registration.queue.changed.v1"), any());

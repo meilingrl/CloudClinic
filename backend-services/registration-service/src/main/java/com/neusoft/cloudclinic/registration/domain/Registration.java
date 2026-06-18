@@ -82,6 +82,21 @@ public class Registration extends BaseEntity {
     @Column(name = "cancelled_at")
     private LocalDateTime cancelledAt;
 
+    @Column(name = "compensation_status", length = 32)
+    private String compensationStatus;
+
+    @Column(name = "compensation_action", length = 64)
+    private String compensationAction;
+
+    @Column(name = "compensation_context", columnDefinition = "TEXT")
+    private String compensationContext;
+
+    @Column(name = "compensation_retry_count")
+    private Integer compensationRetryCount;
+
+    @Column(name = "next_compensation_retry_at")
+    private LocalDateTime nextCompensationRetryAt;
+
     public String getRegistrationNo() {
         return registrationNo;
     }
@@ -232,5 +247,45 @@ public class Registration extends BaseEntity {
 
     public void setCancelledAt(LocalDateTime cancelledAt) {
         this.cancelledAt = cancelledAt;
+    }
+
+    public String getCompensationStatus() {
+        return compensationStatus;
+    }
+
+    public void setCompensationStatus(String compensationStatus) {
+        this.compensationStatus = compensationStatus;
+    }
+
+    public String getCompensationAction() {
+        return compensationAction;
+    }
+
+    public void setCompensationAction(String compensationAction) {
+        this.compensationAction = compensationAction;
+    }
+
+    public String getCompensationContext() {
+        return compensationContext;
+    }
+
+    public void setCompensationContext(String compensationContext) {
+        this.compensationContext = compensationContext;
+    }
+
+    public Integer getCompensationRetryCount() {
+        return compensationRetryCount;
+    }
+
+    public void setCompensationRetryCount(Integer compensationRetryCount) {
+        this.compensationRetryCount = compensationRetryCount;
+    }
+
+    public LocalDateTime getNextCompensationRetryAt() {
+        return nextCompensationRetryAt;
+    }
+
+    public void setNextCompensationRetryAt(LocalDateTime nextCompensationRetryAt) {
+        this.nextCompensationRetryAt = nextCompensationRetryAt;
     }
 }

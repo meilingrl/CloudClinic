@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.billing.controller;
 import com.neusoft.cloudclinic.billing.application.BillingApplicationService;
 import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.CancelChargeBillResult;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillResult;
@@ -45,9 +46,20 @@ public class InternalBillingController {
 
     @PostMapping("/charge-bills/{chargeBillId}/pay")
     public Result<PaymentResponse> pay(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathVariable Long chargeBillId, @Valid @RequestBody PayChargeBillRequest request) {
+            @PathVariable Long chargeBillId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody PayChargeBillRequest request) {
         serviceTokenGuard.requireScope(authorization, "billing.payment.create");
-        return Result.success(billingApplicationService.pay(chargeBillId, request));
+        return Result.success(billingApplicationService.pay(chargeBillId, request, idempotencyKey));
+    }
+
+    @PostMapping("/charge-bills/{chargeBillId}/cancel-unpaid")
+    public Result<CancelChargeBillResult> cancelUnpaidChargeBill(
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+            @PathVariable Long chargeBillId,
+            @RequestBody(required = false) String reason) {
+        serviceTokenGuard.requireScope(authorization, "billing.charge.cancel");
+        return Result.success(billingApplicationService.cancelUnpaidChargeBill(chargeBillId, reason));
     }
 
     @PostMapping("/charge-bills/{chargeBillId}/refunds")

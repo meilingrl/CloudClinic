@@ -14,6 +14,7 @@ import com.neusoft.cloudclinic.billing.domain.SettlementRecord;
 import com.neusoft.cloudclinic.billing.domain.SettlementStatus;
 import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.CancelChargeBillResult;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementAdjustmentRequest;
@@ -35,6 +36,7 @@ import com.neusoft.cloudclinic.billing.repository.InvoiceRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.PaymentRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.RefundRecordRepository;
 import com.neusoft.cloudclinic.billing.repository.SettlementRecordRepository;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
@@ -59,12 +61,13 @@ public class BillingApplicationService {
     private final InvoiceRecordRepository invoiceRecordRepository;
     private final SettlementRecordRepository settlementRecordRepository;
     private final BillingOutboxEventPublisher outboxEventPublisher;
+    private final IdempotencyService idempotencyService;
 
     public BillingApplicationService(ChargeBillRepository chargeBillRepository,
             ChargeItemRepository chargeItemRepository, PaymentRecordRepository paymentRecordRepository,
             RefundRecordRepository refundRecordRepository, InvoiceRecordRepository invoiceRecordRepository,
             SettlementRecordRepository settlementRecordRepository,
-            BillingOutboxEventPublisher outboxEventPublisher) {
+            BillingOutboxEventPublisher outboxEventPublisher, IdempotencyService idempotencyService) {
         this.chargeBillRepository = chargeBillRepository;
         this.chargeItemRepository = chargeItemRepository;
         this.paymentRecordRepository = paymentRecordRepository;
@@ -72,6 +75,7 @@ public class BillingApplicationService {
         this.invoiceRecordRepository = invoiceRecordRepository;
         this.settlementRecordRepository = settlementRecordRepository;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.idempotencyService = idempotencyService;
     }
 
     @Transactional
@@ -83,10 +87,13 @@ public class BillingApplicationService {
     }
 
     @Transactional
-    public PaymentResponse pay(Long chargeBillId, PayChargeBillRequest request) {
-        ChargeBill bill = chargeBillRepository.findById(chargeBillId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        return payBill(bill, request);
+    public PaymentResponse pay(Long chargeBillId, PayChargeBillRequest request, String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "BILLING_PAY", "chargeBill:" + chargeBillId,
+                request, PaymentResponse.class, () -> {
+                    ChargeBill bill = chargeBillRepository.findById(chargeBillId)
+                            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+                    return payBill(bill, request);
+                });
     }
 
     @Transactional(readOnly = true)
@@ -107,12 +114,29 @@ public class BillingApplicationService {
 
     @Transactional
     public PaymentResponse payForCurrentPatient(CurrentUserInfo currentUser, Long chargeBillId,
-            PayChargeBillRequest request) {
+            PayChargeBillRequest request, String idempotencyKey) {
         Long patientId = requirePatientId(currentUser);
-        ChargeBill bill = chargeBillRepository.findById(chargeBillId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        requirePatientOwnership(bill, patientId);
-        return payBill(bill, request);
+        return idempotencyService.execute(idempotencyKey, "BILLING_PAY", "chargeBill:" + chargeBillId
+                + ":patient:" + patientId, request, PaymentResponse.class, () -> {
+                    ChargeBill bill = chargeBillRepository.findById(chargeBillId)
+                            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+                    requirePatientOwnership(bill, patientId);
+                    return payBill(bill, request);
+                });
+    }
+
+    @Transactional
+    public CancelChargeBillResult cancelUnpaidChargeBill(Long chargeBillId, String reason) {
+        ChargeBill bill = requireBill(chargeBillId);
+        if (bill.getStatus() == ChargeBillStatus.CANCELLED) {
+            return new CancelChargeBillResult(bill.getId(), bill.getStatus().name(), false);
+        }
+        if (bill.getStatus() != ChargeBillStatus.UNPAID) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only unpaid charge bills can be cancelled");
+        }
+        bill.setStatus(ChargeBillStatus.CANCELLED);
+        publishChargeBillCancelled(bill, reason);
+        return new CancelChargeBillResult(bill.getId(), bill.getStatus().name(), true);
     }
 
     private PaymentResponse payBill(ChargeBill bill, PayChargeBillRequest request) {
@@ -574,6 +598,17 @@ public class BillingApplicationService {
                         "patientId", bill.getPatientId(),
                         "amount", bill.getTotalAmount(),
                         "status", bill.getStatus().name()));
+    }
+
+    private void publishChargeBillCancelled(ChargeBill bill, String reason) {
+        outboxEventPublisher.publish("ChargeBillCancelledEvent", "ChargeBill", bill.getId(), bill.getVersion(),
+                "billing.charge-bill.cancelled.v1", bill.getBusinessType().name(), Map.of(
+                        "chargeBillId", bill.getId(),
+                        "businessType", bill.getBusinessType().name(),
+                        "businessId", bill.getBusinessId(),
+                        "patientId", bill.getPatientId(),
+                        "status", bill.getStatus().name(),
+                        "reason", reason == null ? "" : reason));
     }
 
     private void publishPaymentSucceeded(ChargeBill bill, PaymentRecord payment) {

@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -29,8 +30,9 @@ public class RegistrationController {
 
     @PostMapping
     public Result<RegistrationResponse> create(@CurrentUser CurrentUserInfo currentUser,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody CreateRegistrationRequest request) {
-        return Result.success(registrationApplicationService.create(currentUser, request));
+        return Result.success(registrationApplicationService.create(currentUser, request, idempotencyKey));
     }
 
     @GetMapping
@@ -40,7 +42,10 @@ public class RegistrationController {
 
     @PostMapping("/{registrationId}/cancel")
     public Result<RegistrationResponse> cancel(@CurrentUser CurrentUserInfo currentUser,
-            @PathVariable Long registrationId, @RequestBody(required = false) CancelRegistrationRequest request) {
-        return Result.success(registrationApplicationService.cancel(currentUser, registrationId, request));
+            @PathVariable Long registrationId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @RequestBody(required = false) CancelRegistrationRequest request) {
+        return Result.success(registrationApplicationService.cancel(currentUser, registrationId, request,
+                idempotencyKey));
     }
 }

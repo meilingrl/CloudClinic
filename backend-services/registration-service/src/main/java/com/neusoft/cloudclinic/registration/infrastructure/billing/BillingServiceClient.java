@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.common.security.ServiceTokenProvider;
+import com.neusoft.cloudclinic.registration.dto.CancelChargeBillResult;
 import com.neusoft.cloudclinic.registration.dto.CreateChargeBillCommand;
 import com.neusoft.cloudclinic.registration.dto.CreateChargeBillResult;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -47,5 +48,21 @@ public class BillingServiceClient {
         } catch (RestClientException e) {
             return new CreateChargeBillResult(null, "BILL_PENDING", false);
         }
+    }
+
+    public CancelChargeBillResult cancelUnpaidChargeBill(Long chargeBillId, String reason, String traceId) {
+        String token = serviceTokenProvider.generateToken(CALLER_SERVICE, TARGET_SERVICE, "billing.charge.cancel",
+                traceId, null);
+        JsonNode response = billingRestClient.post()
+                .uri("/api/internal/billing/charge-bills/{chargeBillId}/cancel-unpaid", chargeBillId)
+                .header(HttpHeaders.AUTHORIZATION, SecurityConstants.BEARER_PREFIX + token)
+                .header(SecurityConstants.X_TRACE_ID, traceId == null ? "" : traceId)
+                .body(reason == null ? "" : reason)
+                .retrieve()
+                .body(JsonNode.class);
+        if (response == null || response.get("data") == null || response.get("data").isNull()) {
+            return new CancelChargeBillResult(chargeBillId, "UNKNOWN", false);
+        }
+        return objectMapper.convertValue(response.get("data"), CancelChargeBillResult.class);
     }
 }

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.outpatient.domain.AiSuggestionDraft;
 import com.neusoft.cloudclinic.outpatient.domain.DiagnosisRecord;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -47,9 +49,17 @@ class OutpatientApplicationServiceTest {
     private final AiSuggestionDraftRepository aiSuggestionRepository = mock(AiSuggestionDraftRepository.class);
     private final MedicalOrderRepository medicalOrderRepository = mock(MedicalOrderRepository.class);
     private final OutpatientOutboxEventPublisher outboxEventPublisher = mock(OutpatientOutboxEventPublisher.class);
+    private final IdempotencyService idempotencyService = mock(IdempotencyService.class);
     private final OutpatientApplicationService service = new OutpatientApplicationService(
             visitCaseRepository, initialRepository, diagnosisRepository, aiSuggestionRepository,
-            medicalOrderRepository, outboxEventPublisher);
+            medicalOrderRepository, outboxEventPublisher, idempotencyService);
+
+    OutpatientApplicationServiceTest() {
+        when(idempotencyService.execute(any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Supplier<?> supplier = invocation.getArgument(5);
+            return supplier.get();
+        });
+    }
 
     @Test
     void applyRegistrationPaidCreatesVisitCaseIdempotently() {
@@ -167,7 +177,8 @@ class OutpatientApplicationServiceTest {
         });
 
         var response = service.confirmMedicalOrder(doctorUser(), 101L,
-                new ConfirmMedicalOrderRequest(MedicalOrderType.EXAMINATION, 6001L, "胸部CT", 1, "必要时复查"));
+                new ConfirmMedicalOrderRequest(MedicalOrderType.EXAMINATION, 6001L, "胸部CT", 1, "必要时复查"),
+                "idem-order");
 
         assertThat(response.id()).isEqualTo(501L);
         assertThat(visitCase.getStatus()).isEqualTo(VisitCaseStatus.ORDER_CONFIRMED);
@@ -199,7 +210,8 @@ class OutpatientApplicationServiceTest {
         when(visitCaseRepository.findById(101L)).thenReturn(Optional.of(visitCase()));
 
         assertThatThrownBy(() -> service.confirmMedicalOrder(otherDoctorUser(), 101L,
-                new ConfirmMedicalOrderRequest(MedicalOrderType.EXAMINATION, 6001L, "胸部CT", 1, "必要时复查")))
+                new ConfirmMedicalOrderRequest(MedicalOrderType.EXAMINATION, 6001L, "胸部CT", 1, "必要时复查"),
+                "idem-order-other"))
                 .isInstanceOf(com.neusoft.cloudclinic.common.exception.BusinessException.class);
 
         verify(medicalOrderRepository, never()).save(any());

@@ -1,6 +1,9 @@
 package com.neusoft.cloudclinic.registration.application;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.registration.domain.QueueTicket;
@@ -11,6 +14,7 @@ import com.neusoft.cloudclinic.registration.domain.RegistrationStatus;
 import com.neusoft.cloudclinic.registration.dto.ApplyPaymentSucceededRequest;
 import com.neusoft.cloudclinic.registration.dto.CatalogScheduleSnapshot;
 import com.neusoft.cloudclinic.registration.dto.CancelRegistrationRequest;
+import com.neusoft.cloudclinic.registration.dto.CancelChargeBillResult;
 import com.neusoft.cloudclinic.registration.dto.CreateChargeBillCommand;
 import com.neusoft.cloudclinic.registration.dto.CreateRegistrationRequest;
 import com.neusoft.cloudclinic.registration.dto.QueueTicketResponse;
@@ -39,22 +43,35 @@ public class RegistrationApplicationService {
     private final CatalogServiceClient catalogServiceClient;
     private final PatientServiceClient patientServiceClient;
     private final RegistrationOutboxEventPublisher outboxEventPublisher;
+    private final IdempotencyService idempotencyService;
+    private final ObjectMapper objectMapper;
 
     public RegistrationApplicationService(RegistrationRepository registrationRepository,
             QueueTicketRepository queueTicketRepository, BillingServiceClient billingServiceClient,
             CatalogServiceClient catalogServiceClient, PatientServiceClient patientServiceClient,
-            RegistrationOutboxEventPublisher outboxEventPublisher) {
+            RegistrationOutboxEventPublisher outboxEventPublisher, IdempotencyService idempotencyService,
+            ObjectMapper objectMapper) {
         this.registrationRepository = registrationRepository;
         this.queueTicketRepository = queueTicketRepository;
         this.billingServiceClient = billingServiceClient;
         this.catalogServiceClient = catalogServiceClient;
         this.patientServiceClient = patientServiceClient;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.idempotencyService = idempotencyService;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional
-    public RegistrationResponse create(CurrentUserInfo currentUser, CreateRegistrationRequest request) {
+    public RegistrationResponse create(CurrentUserInfo currentUser, CreateRegistrationRequest request,
+            String idempotencyKey) {
         Long patientId = requirePatientId(currentUser);
+        return idempotencyService.execute(idempotencyKey, "REGISTRATION_CREATE", "patient:" + patientId,
+                request, RegistrationResponse.class, () -> createRegistration(currentUser, request, patientId,
+                        idempotencyKey));
+    }
+
+    private RegistrationResponse createRegistration(CurrentUserInfo currentUser, CreateRegistrationRequest request,
+            Long patientId, String idempotencyKey) {
         var reserveResult = catalogServiceClient.reserveSchedule(request.scheduleId(),
                 new ReserveCatalogScheduleCommand(patientId, null, currentUser.getTenant()), null);
         if (!Boolean.TRUE.equals(reserveResult.reserved()) || reserveResult.schedule() == null) {
@@ -86,6 +103,14 @@ public class RegistrationApplicationService {
         if (bill.chargeBillId() != null) {
             registration.setChargeBillId(bill.chargeBillId());
             registration.setStatus(RegistrationStatus.WAITING_PAYMENT);
+            clearCompensation(registration);
+        } else {
+            markCompensation(registration, "CREATE_CHARGE_BILL", Map.of(
+                    "registrationId", registration.getId(),
+                    "patientId", patientId,
+                    "amount", registration.getRegistrationFee(),
+                    "idempotencyKey", idempotencyKey,
+                    "billStatus", bill.status()));
         }
         patientServiceClient.bindPreConsultationToRegistration(registration.getPreConsultationSessionId(),
                 registration.getId(), null);
@@ -99,10 +124,42 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public RegistrationResponse cancel(CurrentUserInfo currentUser, Long registrationId, CancelRegistrationRequest request) {
-        Registration registration = requireOwnedRegistration(requirePatientId(currentUser), registrationId);
+    public RegistrationResponse cancel(CurrentUserInfo currentUser, Long registrationId, CancelRegistrationRequest request,
+            String idempotencyKey) {
+        Long patientId = requirePatientId(currentUser);
+        return idempotencyService.execute(idempotencyKey, "REGISTRATION_CANCEL", "registration:" + registrationId
+                + ":patient:" + patientId, request, RegistrationResponse.class,
+                () -> cancelRegistration(patientId, registrationId, request));
+    }
+
+    private RegistrationResponse cancelRegistration(Long patientId, Long registrationId,
+            CancelRegistrationRequest request) {
+        Registration registration = requireOwnedRegistration(patientId, registrationId);
         if (registration.getStatus() == RegistrationStatus.CANCELLED || registration.getStatus() == RegistrationStatus.COMPLETED) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        if (registration.getPaymentStatus() != RegistrationPaymentStatus.PAID && registration.getChargeBillId() != null) {
+            try {
+                CancelChargeBillResult result = billingServiceClient.cancelUnpaidChargeBill(registration.getChargeBillId(),
+                        request == null ? null : request.reason(), null);
+                if (!"CANCELLED".equals(result.status())) {
+                    markCompensation(registration, "CANCEL_UNPAID_CHARGE_BILL", Map.of(
+                            "registrationId", registration.getId(),
+                            "chargeBillId", registration.getChargeBillId(),
+                            "cancelReason", request == null || request.reason() == null ? "" : request.reason(),
+                            "billStatus", result.status()));
+                    return toRegistrationResponse(registration);
+                }
+            } catch (BusinessException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                markCompensation(registration, "CANCEL_UNPAID_CHARGE_BILL", Map.of(
+                        "registrationId", registration.getId(),
+                        "chargeBillId", registration.getChargeBillId(),
+                        "cancelReason", request == null || request.reason() == null ? "" : request.reason(),
+                        "error", e.getClass().getSimpleName()));
+                return toRegistrationResponse(registration);
+            }
         }
         registration.setStatus(RegistrationStatus.CANCELLED);
         registration.setPaymentStatus(registration.getPaymentStatus() == RegistrationPaymentStatus.PAID
@@ -114,6 +171,7 @@ public class RegistrationApplicationService {
             publishQueueChanged(ticket, "QUEUE_CANCELLED");
         });
         publishRegistrationCancelled(registration);
+        clearCompensation(registration);
         return toRegistrationResponse(registration);
     }
 
@@ -152,6 +210,49 @@ public class RegistrationApplicationService {
         return toRegistrationResponse(registration);
     }
 
+    @Transactional
+    public RegistrationResponse retryCompensation(Long registrationId) {
+        Registration registration = registrationRepository.findById(registrationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (!"PENDING".equals(registration.getCompensationStatus())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "registration has no pending compensation");
+        }
+        registration.setCompensationRetryCount((registration.getCompensationRetryCount() == null
+                ? 0 : registration.getCompensationRetryCount()) + 1);
+        if ("CREATE_CHARGE_BILL".equals(registration.getCompensationAction())) {
+            var bill = billingServiceClient.createRegistrationBill(new CreateChargeBillCommand("REGISTRATION",
+                    registration.getId(), registration.getPatientId(), registration.getRegistrationFee(), "挂号费",
+                    "registration:" + registration.getId()), null);
+            if (bill.chargeBillId() != null) {
+                registration.setChargeBillId(bill.chargeBillId());
+                registration.setStatus(RegistrationStatus.WAITING_PAYMENT);
+                clearCompensation(registration);
+            } else {
+                registration.setNextCompensationRetryAt(LocalDateTime.now().plusMinutes(10));
+            }
+            return toRegistrationResponse(registration);
+        }
+        if ("CANCEL_UNPAID_CHARGE_BILL".equals(registration.getCompensationAction())) {
+            CancelChargeBillResult result = billingServiceClient.cancelUnpaidChargeBill(registration.getChargeBillId(),
+                    registration.getCancelReason(), null);
+            if ("CANCELLED".equals(result.status())) {
+                registration.setStatus(RegistrationStatus.CANCELLED);
+                registration.setPaymentStatus(RegistrationPaymentStatus.CANCELLED);
+                registration.setCancelledAt(LocalDateTime.now());
+                queueTicketRepository.findByRegistrationId(registrationId).ifPresent(ticket -> {
+                    ticket.setStatus(QueueTicketStatus.CANCELLED);
+                    publishQueueChanged(ticket, "QUEUE_CANCELLED");
+                });
+                publishRegistrationCancelled(registration);
+                clearCompensation(registration);
+            } else {
+                registration.setNextCompensationRetryAt(LocalDateTime.now().plusMinutes(10));
+            }
+            return toRegistrationResponse(registration);
+        }
+        throw new BusinessException(ErrorCode.STATE_CONFLICT, "unsupported compensation action");
+    }
+
     @Transactional(readOnly = true)
     public List<QueueTicketResponse> listQueue(CurrentUserInfo currentUser, Long doctorProfileId,
             LocalDate appointmentDate) {
@@ -164,7 +265,17 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse callNext(CurrentUserInfo currentUser, Long doctorProfileId, LocalDate appointmentDate) {
+    public QueueTicketResponse callNext(CurrentUserInfo currentUser, Long doctorProfileId, LocalDate appointmentDate,
+            String idempotencyKey) {
+        String businessDate = String.valueOf(appointmentDate == null ? LocalDate.now() : appointmentDate);
+        return idempotencyService.execute(idempotencyKey, "QUEUE_CALL_NEXT",
+                "doctor:" + doctorProfileId + ":date:" + businessDate + ":operator:" + idempotencyPrincipal(currentUser),
+                Map.of("doctorProfileId", doctorProfileId, "appointmentDate", businessDate),
+                QueueTicketResponse.class, () -> callNextTicket(currentUser, doctorProfileId, appointmentDate));
+    }
+
+    private QueueTicketResponse callNextTicket(CurrentUserInfo currentUser, Long doctorProfileId,
+            LocalDate appointmentDate) {
         requireQueueListAccess(currentUser, doctorProfileId);
         QueueTicket ticket = queueTicketRepository.findByDoctorProfileIdAndAppointmentDateAndStatusOrderByQueueNoAsc(
                         doctorProfileId, appointmentDate == null ? LocalDate.now() : appointmentDate,
@@ -175,7 +286,13 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse call(CurrentUserInfo currentUser, Long ticketId) {
+    public QueueTicketResponse call(CurrentUserInfo currentUser, Long ticketId, String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "QUEUE_CALL", "ticket:" + ticketId,
+                Map.of("ticketId", ticketId, "operator", idempotencyPrincipal(currentUser)),
+                QueueTicketResponse.class, () -> callTicketById(currentUser, ticketId));
+    }
+
+    private QueueTicketResponse callTicketById(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = queueTicketRepository.findById(ticketId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requireQueueTicketAccess(currentUser, ticket);
@@ -183,7 +300,11 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse skip(CurrentUserInfo currentUser, Long ticketId) {
+    public QueueTicketResponse skip(CurrentUserInfo currentUser, Long ticketId, String idempotencyKey) {
+        return queueAction(currentUser, ticketId, idempotencyKey, "QUEUE_SKIP", this::skipTicket);
+    }
+
+    private QueueTicketResponse skipTicket(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
         requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.CALLED) {
@@ -196,7 +317,11 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse recall(CurrentUserInfo currentUser, Long ticketId) {
+    public QueueTicketResponse recall(CurrentUserInfo currentUser, Long ticketId, String idempotencyKey) {
+        return queueAction(currentUser, ticketId, idempotencyKey, "QUEUE_RECALL", this::recallTicket);
+    }
+
+    private QueueTicketResponse recallTicket(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
         requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.SKIPPED) {
@@ -206,7 +331,11 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse accept(CurrentUserInfo currentUser, Long ticketId) {
+    public QueueTicketResponse accept(CurrentUserInfo currentUser, Long ticketId, String idempotencyKey) {
+        return queueAction(currentUser, ticketId, idempotencyKey, "QUEUE_ACCEPT", this::acceptTicket);
+    }
+
+    private QueueTicketResponse acceptTicket(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
         requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.CALLED) {
@@ -221,7 +350,11 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse complete(CurrentUserInfo currentUser, Long ticketId) {
+    public QueueTicketResponse complete(CurrentUserInfo currentUser, Long ticketId, String idempotencyKey) {
+        return queueAction(currentUser, ticketId, idempotencyKey, "QUEUE_COMPLETE", this::completeTicket);
+    }
+
+    private QueueTicketResponse completeTicket(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
         requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.IN_CONSULTATION) {
@@ -233,6 +366,18 @@ public class RegistrationApplicationService {
                 .ifPresent(reg -> reg.setStatus(RegistrationStatus.COMPLETED));
         publishQueueChanged(ticket, "QUEUE_DONE");
         return toQueueTicketResponse(ticket);
+    }
+
+    private QueueTicketResponse queueAction(CurrentUserInfo currentUser, Long ticketId, String idempotencyKey,
+            String action, QueueAction actionHandler) {
+        return idempotencyService.execute(idempotencyKey, action,
+                "ticket:" + ticketId + ":operator:" + idempotencyPrincipal(currentUser),
+                Map.of("ticketId", ticketId, "operator", idempotencyPrincipal(currentUser)), QueueTicketResponse.class,
+                () -> actionHandler.apply(currentUser, ticketId));
+    }
+
+    private interface QueueAction {
+        QueueTicketResponse apply(CurrentUserInfo currentUser, Long ticketId);
     }
 
     private QueueTicketResponse callTicket(QueueTicket ticket) {
@@ -250,6 +395,27 @@ public class RegistrationApplicationService {
         return queueTicketRepository.findById(ticketId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
     }
 
+    private void markCompensation(Registration registration, String action, Map<String, Object> context) {
+        registration.setCompensationStatus("PENDING");
+        registration.setCompensationAction(action);
+        try {
+            registration.setCompensationContext(objectMapper.writeValueAsString(context));
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "failed to serialize compensation context");
+        }
+        registration.setNextCompensationRetryAt(LocalDateTime.now().plusMinutes(10));
+        if (registration.getCompensationRetryCount() == null) {
+            registration.setCompensationRetryCount(0);
+        }
+    }
+
+    private void clearCompensation(Registration registration) {
+        registration.setCompensationStatus(null);
+        registration.setCompensationAction(null);
+        registration.setCompensationContext(null);
+        registration.setNextCompensationRetryAt(null);
+    }
+
     private Registration requireOwnedRegistration(Long patientId, Long registrationId) {
         Registration registration = registrationRepository.findById(registrationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
@@ -264,6 +430,15 @@ public class RegistrationApplicationService {
             throw new BusinessException(ErrorCode.AUTH_REQUIRED);
         }
         return currentUser.getPatientId();
+    }
+
+    private String idempotencyPrincipal(CurrentUserInfo currentUser) {
+        if (currentUser == null) {
+            return "anonymous";
+        }
+        return currentUser.getActiveRole() + ":" + currentUser.getAccountId() + ":" + currentUser.getPatientId()
+                + ":" + currentUser.getStaffId() + ":" + currentUser.getProfileId() + ":"
+                + currentUser.getDepartmentId();
     }
 
     private void requireQueueListAccess(CurrentUserInfo currentUser, Long doctorProfileId) {

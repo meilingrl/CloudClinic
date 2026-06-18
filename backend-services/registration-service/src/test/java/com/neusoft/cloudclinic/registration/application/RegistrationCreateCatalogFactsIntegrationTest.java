@@ -68,7 +68,7 @@ class RegistrationCreateCatalogFactsIntegrationTest {
 
     @Test
     void createRegistrationPersistsCatalogScheduleFactsAndIgnoresClientSnapshots() throws Exception {
-        var response = service.create(patientUser(), forgedRequest());
+        var response = service.create(patientUser(), forgedRequest(), "idem-create-catalog-1");
 
         assertThat(response.departmentId()).isEqualTo(11L);
         assertThat(response.departmentName()).isEqualTo("真实内科");

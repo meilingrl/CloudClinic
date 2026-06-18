@@ -112,12 +112,14 @@ class BillingControllerTest {
 
     @Test
     void payBindsCurrentUserBillIdAndBody() throws Exception {
-        when(billingApplicationService.payForCurrentPatient(eq(CurrentUserResolverConfig.TEST_USER), eq(99L), any()))
+        when(billingApplicationService.payForCurrentPatient(eq(CurrentUserResolverConfig.TEST_USER), eq(99L), any(),
+                eq("idem-pay")))
                 .thenReturn(new PaymentResponse(100L, "PAY100", 99L, new BigDecimal("20.00"),
                         "SUCCEEDED", LocalDateTime.now()));
 
         mockMvc.perform(post("/api/billing/charge-bills/99/pay")
                         .header("Authorization", CurrentUserResolverConfig.USER_TOKEN)
+                        .header("Idempotency-Key", "idem-pay")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"paymentMethod\":\"MOCK_PAY\",\"operatorSource\":\"patient\",\"traceId\":\"trace\"}"))
                 .andExpect(status().isOk())
@@ -127,7 +129,8 @@ class BillingControllerTest {
                 org.mockito.ArgumentMatchers.argThat((PayChargeBillRequest request) ->
                         "MOCK_PAY".equals(request.paymentMethod())
                                 && "patient".equals(request.operatorSource())
-                                && "trace".equals(request.traceId())));
+                                && "trace".equals(request.traceId())),
+                eq("idem-pay"));
     }
 
     @Test

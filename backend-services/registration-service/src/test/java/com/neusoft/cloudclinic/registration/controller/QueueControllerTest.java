@@ -52,7 +52,8 @@ class QueueControllerTest {
                 .thenReturn(List.of(ticket(QueueTicketStatus.WAITING)));
 
         mockMvc.perform(get("/api/registrations/queue?doctorProfileId=21&appointmentDate=2026-06-17")
-                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN))
+                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-queue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].id").value(901));
 
@@ -62,56 +63,62 @@ class QueueControllerTest {
     @Test
     void callNextBindsCurrentUser() throws Exception {
         LocalDate date = LocalDate.of(2026, 6, 17);
-        when(registrationApplicationService.callNext(CurrentUserResolverConfig.DOCTOR_USER, 21L, date))
+        when(registrationApplicationService.callNext(CurrentUserResolverConfig.DOCTOR_USER, 21L, date, "idem-queue"))
                 .thenReturn(ticket(QueueTicketStatus.CALLED));
 
         mockMvc.perform(post("/api/registrations/queue/call-next?doctorProfileId=21&appointmentDate=2026-06-17")
-                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN))
+                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-queue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CALLED"));
 
-        verify(registrationApplicationService).callNext(CurrentUserResolverConfig.DOCTOR_USER, 21L, date);
+        verify(registrationApplicationService).callNext(CurrentUserResolverConfig.DOCTOR_USER, 21L, date, "idem-queue");
     }
 
     @Test
     void ticketActionsBindCurrentUser() throws Exception {
-        when(registrationApplicationService.call(CurrentUserResolverConfig.DOCTOR_USER, 901L))
+        when(registrationApplicationService.call(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue"))
                 .thenReturn(ticket(QueueTicketStatus.CALLED));
-        when(registrationApplicationService.skip(CurrentUserResolverConfig.DOCTOR_USER, 901L))
+        when(registrationApplicationService.skip(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue"))
                 .thenReturn(ticket(QueueTicketStatus.SKIPPED));
-        when(registrationApplicationService.recall(CurrentUserResolverConfig.DOCTOR_USER, 901L))
+        when(registrationApplicationService.recall(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue"))
                 .thenReturn(ticket(QueueTicketStatus.CALLED));
-        when(registrationApplicationService.accept(CurrentUserResolverConfig.DOCTOR_USER, 901L))
+        when(registrationApplicationService.accept(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue"))
                 .thenReturn(ticket(QueueTicketStatus.IN_CONSULTATION));
-        when(registrationApplicationService.complete(CurrentUserResolverConfig.DOCTOR_USER, 901L))
+        when(registrationApplicationService.complete(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue"))
                 .thenReturn(ticket(QueueTicketStatus.DONE));
 
         mockMvc.perform(post("/api/registrations/queue/901/call")
-                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN))
+                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-queue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CALLED"));
         mockMvc.perform(post("/api/registrations/queue/901/skip")
-                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN))
+                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-queue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SKIPPED"));
         mockMvc.perform(post("/api/registrations/queue/901/recall")
-                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN))
+                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-queue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CALLED"));
         mockMvc.perform(post("/api/registrations/queue/901/accept")
-                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN))
+                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-queue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("IN_CONSULTATION"));
         mockMvc.perform(post("/api/registrations/queue/901/complete")
-                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN))
+                        .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-queue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("DONE"));
 
-        verify(registrationApplicationService).call(CurrentUserResolverConfig.DOCTOR_USER, 901L);
-        verify(registrationApplicationService).skip(CurrentUserResolverConfig.DOCTOR_USER, 901L);
-        verify(registrationApplicationService).recall(CurrentUserResolverConfig.DOCTOR_USER, 901L);
-        verify(registrationApplicationService).accept(CurrentUserResolverConfig.DOCTOR_USER, 901L);
-        verify(registrationApplicationService).complete(CurrentUserResolverConfig.DOCTOR_USER, 901L);
+        verify(registrationApplicationService).call(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue");
+        verify(registrationApplicationService).skip(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue");
+        verify(registrationApplicationService).recall(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue");
+        verify(registrationApplicationService).accept(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue");
+        verify(registrationApplicationService).complete(CurrentUserResolverConfig.DOCTOR_USER, 901L, "idem-queue");
     }
 
     private QueueTicketResponse ticket(QueueTicketStatus status) {

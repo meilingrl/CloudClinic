@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.outpatient.application;
 
 import com.neusoft.cloudclinic.common.api.ErrorCode;
+import com.neusoft.cloudclinic.common.application.IdempotencyService;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.outpatient.domain.AiSuggestionDraft;
@@ -42,19 +43,22 @@ public class OutpatientApplicationService {
     private final AiSuggestionDraftRepository aiSuggestionRepository;
     private final MedicalOrderRepository medicalOrderRepository;
     private final OutpatientOutboxEventPublisher outboxEventPublisher;
+    private final IdempotencyService idempotencyService;
 
     public OutpatientApplicationService(VisitCaseRepository visitCaseRepository,
             InitialConsultationRecordRepository initialRepository,
             DiagnosisRecordRepository diagnosisRepository,
             AiSuggestionDraftRepository aiSuggestionRepository,
             MedicalOrderRepository medicalOrderRepository,
-            OutpatientOutboxEventPublisher outboxEventPublisher) {
+            OutpatientOutboxEventPublisher outboxEventPublisher,
+            IdempotencyService idempotencyService) {
         this.visitCaseRepository = visitCaseRepository;
         this.initialRepository = initialRepository;
         this.diagnosisRepository = diagnosisRepository;
         this.aiSuggestionRepository = aiSuggestionRepository;
         this.medicalOrderRepository = medicalOrderRepository;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.idempotencyService = idempotencyService;
     }
 
     @Transactional
@@ -140,6 +144,14 @@ public class OutpatientApplicationService {
 
     @Transactional
     public MedicalOrderResponse confirmMedicalOrder(CurrentUserInfo currentUser, Long visitCaseId,
+            ConfirmMedicalOrderRequest request, String idempotencyKey) {
+        return idempotencyService.execute(idempotencyKey, "OUTPATIENT_MEDICAL_ORDER_CONFIRM",
+                "visitCase:" + visitCaseId + ":operator:" + idempotencyPrincipal(currentUser), request,
+                MedicalOrderResponse.class,
+                () -> confirmMedicalOrderInternal(currentUser, visitCaseId, request));
+    }
+
+    private MedicalOrderResponse confirmMedicalOrderInternal(CurrentUserInfo currentUser, Long visitCaseId,
             ConfirmMedicalOrderRequest request) {
         VisitCase visitCase = requireVisitCase(visitCaseId);
         requireVisitCaseWriteAccess(currentUser, visitCase);
@@ -224,6 +236,15 @@ public class OutpatientApplicationService {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return currentUser.getPatientId();
+    }
+
+    private String idempotencyPrincipal(CurrentUserInfo currentUser) {
+        if (currentUser == null) {
+            return "anonymous";
+        }
+        return currentUser.getActiveRole() + ":" + currentUser.getAccountId() + ":" + currentUser.getPatientId()
+                + ":" + currentUser.getStaffId() + ":" + currentUser.getProfileId() + ":"
+                + currentUser.getDepartmentId();
     }
 
     private Long requireDoctorProfileId(CurrentUserInfo currentUser) {

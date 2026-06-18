@@ -55,8 +55,8 @@ class QueueAuthorizationIntegrationTest {
         QueueTicket own = saveTicket(21L, 12L, QueueTicketStatus.WAITING);
         QueueTicket other = saveTicket(22L, 12L, QueueTicketStatus.WAITING);
 
-        assertThat(service.call(doctorUser(21L, 12L), own.getId()).status()).isEqualTo(QueueTicketStatus.CALLED);
-        assertThatThrownBy(() -> service.call(doctorUser(21L, 12L), other.getId()))
+        assertThat(service.call(doctorUser(21L, 12L), own.getId(), "idem-call-own").status()).isEqualTo(QueueTicketStatus.CALLED);
+        assertThatThrownBy(() -> service.call(doctorUser(21L, 12L), other.getId(), "idem-call-other"))
                 .isInstanceOf(BusinessException.class);
 
         QueueTicket unchanged = queueTicketRepository.findById(other.getId()).orElseThrow();
@@ -69,8 +69,8 @@ class QueueAuthorizationIntegrationTest {
         QueueTicket sameDepartment = saveTicket(21L, 12L, QueueTicketStatus.CALLED);
         QueueTicket otherDepartment = saveTicket(23L, 13L, QueueTicketStatus.CALLED);
 
-        assertThat(service.skip(nurseUser(12L), sameDepartment.getId()).status()).isEqualTo(QueueTicketStatus.SKIPPED);
-        assertThatThrownBy(() -> service.skip(nurseUser(12L), otherDepartment.getId()))
+        assertThat(service.skip(nurseUser(12L), sameDepartment.getId(), "idem-skip-same").status()).isEqualTo(QueueTicketStatus.SKIPPED);
+        assertThatThrownBy(() -> service.skip(nurseUser(12L), otherDepartment.getId(), "idem-skip-other"))
                 .isInstanceOf(BusinessException.class);
 
         assertThat(queueTicketRepository.findById(otherDepartment.getId()).orElseThrow().getStatus())
@@ -84,7 +84,7 @@ class QueueAuthorizationIntegrationTest {
 
         assertThatThrownBy(() -> service.listQueue(patientUser(), 21L, LocalDate.of(2026, 6, 17)))
                 .isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> service.accept(patientUser(), ticket.getId()))
+        assertThatThrownBy(() -> service.accept(patientUser(), ticket.getId(), "idem-accept-patient"))
                 .isInstanceOf(BusinessException.class);
 
         assertThat(queueTicketRepository.findById(ticket.getId()).orElseThrow().getStatus())

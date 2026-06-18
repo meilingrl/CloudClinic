@@ -137,18 +137,19 @@ class OutpatientControllerTest {
     @Test
     void confirmMedicalOrderBindsCurrentUser() throws Exception {
         when(outpatientApplicationService.confirmMedicalOrder(eq(CurrentUserResolverConfig.DOCTOR_USER), eq(101L),
-                any())).thenReturn(new MedicalOrderResponse(501L, 101L, MedicalOrderType.EXAMINATION,
+                any(), eq("idem-order"))).thenReturn(new MedicalOrderResponse(501L, 101L, MedicalOrderType.EXAMINATION,
                         6001L, "胸部CT", 1, "必要时复查", 301L, 1L));
 
         mockMvc.perform(post("/api/outpatient/visit-cases/101/medical-orders/confirm")
                         .header("Authorization", CurrentUserResolverConfig.DOCTOR_TOKEN)
+                        .header("Idempotency-Key", "idem-order")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"orderType\":\"EXAMINATION\",\"itemId\":6001,\"itemName\":\"胸部CT\",\"quantity\":1,\"instructions\":\"必要时复查\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(501));
 
         verify(outpatientApplicationService).confirmMedicalOrder(eq(CurrentUserResolverConfig.DOCTOR_USER),
-                eq(101L), any(ConfirmMedicalOrderRequest.class));
+                eq(101L), any(ConfirmMedicalOrderRequest.class), eq("idem-order"));
     }
 
     private VisitCaseResponse visitCase() {

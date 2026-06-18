@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -79,7 +80,10 @@ public class OutpatientController {
 
     @PostMapping("/visit-cases/{visitCaseId}/medical-orders/confirm")
     public Result<MedicalOrderResponse> confirmMedicalOrder(@CurrentUser CurrentUserInfo currentUser,
-            @PathVariable Long visitCaseId, @Valid @RequestBody ConfirmMedicalOrderRequest request) {
-        return Result.success(outpatientApplicationService.confirmMedicalOrder(currentUser, visitCaseId, request));
+            @PathVariable Long visitCaseId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody ConfirmMedicalOrderRequest request) {
+        return Result.success(outpatientApplicationService.confirmMedicalOrder(currentUser, visitCaseId, request,
+                idempotencyKey));
     }
 }
