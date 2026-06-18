@@ -105,18 +105,22 @@ public class BillingController {
     }
 
     @PostMapping("/settlements")
-    public Result<SettlementResponse> createSettlement(@Valid @RequestBody CreateSettlementRequest request) {
-        return Result.success(billingApplicationService.createSettlement(request));
+    public Result<SettlementResponse> createSettlement(@CurrentUser CurrentUserInfo currentUser,
+            @Valid @RequestBody CreateSettlementRequest request) {
+        return Result.success(billingApplicationService.createSettlementForOperator(currentUser, request));
     }
 
     @GetMapping("/settlements/{settlementId}")
-    public Result<SettlementResponse> getSettlement(@PathVariable Long settlementId) {
-        return Result.success(billingApplicationService.getSettlement(settlementId));
+    public Result<SettlementResponse> getSettlement(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long settlementId) {
+        return Result.success(billingApplicationService.getSettlementForOperator(currentUser, settlementId));
     }
 
     @PostMapping("/settlements/{settlementId}/confirm")
-    public Result<SettlementResponse> confirmSettlement(@PathVariable Long settlementId,
+    public Result<SettlementResponse> confirmSettlement(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long settlementId,
             @Valid @RequestBody(required = false) ConfirmSettlementRequest request) {
-        return Result.success(billingApplicationService.confirmSettlement(settlementId, request));
+        return Result.success(billingApplicationService.confirmSettlementForOperator(currentUser, settlementId,
+                request));
     }
 }

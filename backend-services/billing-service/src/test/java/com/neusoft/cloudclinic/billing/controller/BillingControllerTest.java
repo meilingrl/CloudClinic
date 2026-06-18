@@ -5,16 +5,20 @@ import com.neusoft.cloudclinic.billing.domain.BillingBusinessType;
 import com.neusoft.cloudclinic.billing.domain.ChargeBillStatus;
 import com.neusoft.cloudclinic.billing.domain.InvoiceStatus;
 import com.neusoft.cloudclinic.billing.domain.RefundStatus;
+import com.neusoft.cloudclinic.billing.domain.SettlementStatus;
 import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.InvoiceResponse;
 import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.PaymentResponse;
 import com.neusoft.cloudclinic.billing.dto.RefundResponse;
 import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.SettlementResponse;
 import com.neusoft.cloudclinic.common.security.CurrentUser;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import jakarta.servlet.http.HttpServletRequest;
@@ -35,6 +39,7 @@ import org.springframework.web.method.support.ModelAndViewContainer;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -275,6 +280,73 @@ class BillingControllerTest {
         verify(billingApplicationService).listInvoicesForOperator(CurrentUserResolverConfig.ADMIN_USER, 99L);
     }
 
+    @Test
+    void createSettlementBindsCurrentOperatorAndBody() throws Exception {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        when(billingApplicationService.createSettlementForOperator(eq(CurrentUserResolverConfig.CASHIER_USER), any()))
+                .thenReturn(settlement(401L, date, SettlementStatus.GENERATED, null));
+
+        mockMvc.perform(post("/api/billing/settlements")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"settlementDate\":\"2026-06-17\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(401));
+
+        verify(billingApplicationService).createSettlementForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                argThat((CreateSettlementRequest request) -> date.equals(request.settlementDate())));
+        verify(billingApplicationService, never()).createSettlement(any());
+    }
+
+    @Test
+    void getSettlementBindsCurrentOperatorAndSettlementId() throws Exception {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        when(billingApplicationService.getSettlementForOperator(CurrentUserResolverConfig.CASHIER_USER, 401L))
+                .thenReturn(settlement(401L, date, SettlementStatus.GENERATED, null));
+
+        mockMvc.perform(get("/api/billing/settlements/401")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(401));
+
+        verify(billingApplicationService).getSettlementForOperator(CurrentUserResolverConfig.CASHIER_USER, 401L);
+        verify(billingApplicationService, never()).getSettlement(401L);
+    }
+
+    @Test
+    void confirmSettlementBindsCurrentOperatorSettlementIdAndBody() throws Exception {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        when(billingApplicationService.confirmSettlementForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                eq(401L), any())).thenReturn(settlement(401L, date, SettlementStatus.CONFIRMED, "1001"));
+
+        mockMvc.perform(post("/api/billing/settlements/401/confirm")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"operatorId\":\"client\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(401))
+                .andExpect(jsonPath("$.data.confirmedBy").value("1001"));
+
+        verify(billingApplicationService).confirmSettlementForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                eq(401L), argThat((ConfirmSettlementRequest request) ->
+                        request != null && "client".equals(request.operatorId())));
+        verify(billingApplicationService, never()).confirmSettlement(eq(401L), any());
+    }
+
+    @Test
+    void adminCanAccessSettlementEndpoint() throws Exception {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        when(billingApplicationService.getSettlementForOperator(CurrentUserResolverConfig.ADMIN_USER, 401L))
+                .thenReturn(settlement(401L, date, SettlementStatus.GENERATED, null));
+
+        mockMvc.perform(get("/api/billing/settlements/401")
+                        .header("Authorization", CurrentUserResolverConfig.ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(401));
+
+        verify(billingApplicationService).getSettlementForOperator(CurrentUserResolverConfig.ADMIN_USER, 401L);
+    }
+
     private ChargeBillResponse chargeBill() {
         return new ChargeBillResponse(99L, "BILL99", BillingBusinessType.REGISTRATION, 10L, 7L,
                 new BigDecimal("20.00"), BigDecimal.ZERO, ChargeBillStatus.UNPAID, null, 0L);
@@ -295,6 +367,11 @@ class BillingControllerTest {
     private InvoiceResponse invoice(Long id, Long chargeBillId) {
         LocalDateTime now = LocalDateTime.now();
         return new InvoiceResponse(id, "INV" + id, chargeBillId, InvoiceStatus.ISSUED, now, 1, now, 0L);
+    }
+
+    private SettlementResponse settlement(Long id, LocalDate date, SettlementStatus status, String confirmedBy) {
+        return new SettlementResponse(id, date, new BigDecimal("20.00"), new BigDecimal("5.00"), 1, 1, 0,
+                status, status == SettlementStatus.CONFIRMED ? LocalDateTime.now() : null, confirmedBy, 0L);
     }
 
     @TestConfiguration

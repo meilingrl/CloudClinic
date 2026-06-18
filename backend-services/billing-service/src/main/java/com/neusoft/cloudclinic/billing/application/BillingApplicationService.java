@@ -348,14 +348,32 @@ public class BillingApplicationService {
     }
 
     @Transactional
+    public SettlementResponse createSettlementForOperator(CurrentUserInfo currentUser, CreateSettlementRequest request) {
+        requireBillingOperator(currentUser);
+        return createSettlement(request);
+    }
+
+    @Transactional
     public SettlementResponse confirmSettlement(Long settlementId, ConfirmSettlementRequest request) {
+        String operatorId = request == null ? null : request.operatorId();
+        return confirmSettlementWithOperator(settlementId, operatorId);
+    }
+
+    @Transactional
+    public SettlementResponse confirmSettlementForOperator(CurrentUserInfo currentUser, Long settlementId,
+            ConfirmSettlementRequest request) {
+        String operatorId = requireBillingOperator(currentUser);
+        return confirmSettlementWithOperator(settlementId, operatorId);
+    }
+
+    private SettlementResponse confirmSettlementWithOperator(Long settlementId, String operatorId) {
         SettlementRecord settlement = requireSettlement(settlementId);
         if (settlement.getStatus() != SettlementStatus.GENERATED) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
         settlement.setStatus(SettlementStatus.CONFIRMED);
         settlement.setConfirmedAt(LocalDateTime.now());
-        settlement.setConfirmedBy(request == null ? null : request.operatorId());
+        settlement.setConfirmedBy(operatorId);
         publishSettlement("SettlementLockedEvent", "billing.settlement.locked.v1", settlement);
         return toSettlementResponse(settlement);
     }
@@ -363,6 +381,12 @@ public class BillingApplicationService {
     @Transactional(readOnly = true)
     public SettlementResponse getSettlement(Long settlementId) {
         return toSettlementResponse(requireSettlement(settlementId));
+    }
+
+    @Transactional(readOnly = true)
+    public SettlementResponse getSettlementForOperator(CurrentUserInfo currentUser, Long settlementId) {
+        requireBillingOperator(currentUser);
+        return getSettlement(settlementId);
     }
 
     private CreateChargeBillResult createNewChargeBill(CreateChargeBillRequest request,

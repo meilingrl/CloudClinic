@@ -10,9 +10,11 @@ import com.neusoft.cloudclinic.billing.domain.PaymentRecord;
 import com.neusoft.cloudclinic.billing.domain.RefundRecord;
 import com.neusoft.cloudclinic.billing.domain.RefundStatus;
 import com.neusoft.cloudclinic.billing.domain.SettlementRecord;
+import com.neusoft.cloudclinic.billing.domain.SettlementStatus;
 import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
@@ -930,6 +932,151 @@ class BillingApplicationServiceTest {
     }
 
     @Test
+    void createSettlementForOperatorAllowsCashierAndCreatesSettlement() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        when(settlementRecordRepository.findBySettlementDate(date)).thenReturn(Optional.empty());
+        when(paymentRecordRepository.findByPaidAtBetween(any(), any()))
+                .thenReturn(List.of(payment(100L, 99L, "20.00")));
+        when(refundRecordRepository.findByStatusAndProcessedAtBetween(eq(RefundStatus.SUCCEEDED), any(), any()))
+                .thenReturn(List.of(refund(201L, 99L, RefundStatus.SUCCEEDED, "5.00")));
+        when(settlementRecordRepository.save(any(SettlementRecord.class))).thenAnswer(invocation -> {
+            SettlementRecord settlement = invocation.getArgument(0);
+            ReflectionTestUtils.setField(settlement, "id", 401L);
+            ReflectionTestUtils.setField(settlement, "version", 0L);
+            return settlement;
+        });
+
+        var response = service.createSettlementForOperator(billingOperator("CASHIER", 1001L),
+                new CreateSettlementRequest(date));
+
+        assertThat(response.id()).isEqualTo(401L);
+        assertThat(response.totalPaidAmount()).isEqualByComparingTo("20.00");
+        assertThat(response.totalRefundedAmount()).isEqualByComparingTo("5.00");
+        verify(settlementRecordRepository).save(argThat(settlement ->
+                date.equals(settlement.getSettlementDate())
+                        && settlement.getStatus() == SettlementStatus.GENERATED
+                        && settlement.getPaymentCount() == 1
+                        && settlement.getRefundCount() == 1));
+        verify(outboxEventPublisher).publish(eq("SettlementGeneratedEvent"), eq("SettlementRecord"), eq(401L),
+                eq(0L), eq("billing.settlement.generated.v1"), eq("SETTLEMENT"), any());
+    }
+
+    @Test
+    void createSettlementForOperatorAllowsAdminAndReturnsExistingSettlementWithoutDuplicateEvent() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        SettlementRecord existing = settlement(401L, date, SettlementStatus.GENERATED);
+        when(settlementRecordRepository.findBySettlementDate(date)).thenReturn(Optional.of(existing));
+
+        var response = service.createSettlementForOperator(billingOperator("ADMIN", 1002L),
+                new CreateSettlementRequest(date));
+
+        assertThat(response.id()).isEqualTo(401L);
+        verify(settlementRecordRepository, never()).save(any(SettlementRecord.class));
+        verifyNoInteractions(paymentRecordRepository, refundRecordRepository, outboxEventPublisher);
+    }
+
+    @Test
+    void getSettlementForOperatorAllowsBillingOperatorAndReturnsSettlement() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        SettlementRecord settlement = settlement(401L, date, SettlementStatus.GENERATED);
+        when(settlementRecordRepository.findById(401L)).thenReturn(Optional.of(settlement));
+
+        var response = service.getSettlementForOperator(billingOperator("CASHIER", 1001L), 401L);
+
+        assertThat(response.id()).isEqualTo(401L);
+        assertThat(response.settlementDate()).isEqualTo(date);
+        verify(settlementRecordRepository).findById(401L);
+    }
+
+    @Test
+    void confirmSettlementForOperatorUsesCurrentAccountIdAndIgnoresRequestOperatorId() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        SettlementRecord settlement = settlement(401L, date, SettlementStatus.GENERATED);
+        when(settlementRecordRepository.findById(401L)).thenReturn(Optional.of(settlement));
+
+        var response = service.confirmSettlementForOperator(billingOperator("CASHIER", 1001L), 401L,
+                new ConfirmSettlementRequest("client"));
+
+        assertThat(response.status()).isEqualTo(SettlementStatus.CONFIRMED);
+        assertThat(response.confirmedBy()).isEqualTo("1001");
+        assertThat(settlement.getConfirmedBy()).isEqualTo("1001");
+        assertThat(settlement.getConfirmedAt()).isNotNull();
+        verify(outboxEventPublisher).publish(eq("SettlementLockedEvent"), eq("SettlementRecord"), eq(401L),
+                eq(0L), eq("billing.settlement.locked.v1"), eq("SETTLEMENT"), any());
+    }
+
+    @Test
+    void createSettlementForOperatorRejectsUnauthorizedBeforeRepositoryLookup() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        CreateSettlementRequest request = new CreateSettlementRequest(date);
+
+        assertThatThrownBy(() -> service.createSettlementForOperator(null, request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.createSettlementForOperator(userWithRole("PATIENT", 1001L), request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.createSettlementForOperator(billingOperator("CASHIER", null), request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(settlementRecordRepository, paymentRecordRepository, refundRecordRepository,
+                outboxEventPublisher);
+    }
+
+    @Test
+    void getSettlementForOperatorRejectsUnauthorizedBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.getSettlementForOperator(null, 401L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.getSettlementForOperator(userWithRole("DOCTOR", 1001L), 401L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.getSettlementForOperator(billingOperator("ADMIN", null), 401L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(settlementRecordRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void confirmSettlementForOperatorRejectsUnauthorizedBeforeRepositoryLookup() {
+        ConfirmSettlementRequest request = new ConfirmSettlementRequest("client");
+
+        assertThatThrownBy(() -> service.confirmSettlementForOperator(null, 401L, request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.confirmSettlementForOperator(userWithRole("PATIENT", 1001L), 401L,
+                request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.confirmSettlementForOperator(billingOperator("CASHIER", null), 401L,
+                request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(settlementRecordRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void confirmSettlementForOperatorKeepsExistingStateConflictRules() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        SettlementRecord settlement = settlement(401L, date, SettlementStatus.CONFIRMED);
+        settlement.setConfirmedBy("old");
+        when(settlementRecordRepository.findById(401L)).thenReturn(Optional.of(settlement));
+
+        assertThatThrownBy(() -> service.confirmSettlementForOperator(billingOperator("ADMIN", 1002L), 401L,
+                new ConfirmSettlementRequest("client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        assertThat(settlement.getConfirmedBy()).isEqualTo("old");
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
     void invoiceAndSettlementFlow() {
         ChargeBill bill = paidBill();
         ReflectionTestUtils.setField(bill, "id", 99L);
@@ -1034,6 +1181,20 @@ class BillingApplicationServiceTest {
         invoice.setPrintedCount(1);
         invoice.setLastPrintedAt(invoice.getIssuedAt());
         return invoice;
+    }
+
+    private SettlementRecord settlement(Long id, LocalDate date, SettlementStatus status) {
+        SettlementRecord settlement = new SettlementRecord();
+        ReflectionTestUtils.setField(settlement, "id", id);
+        ReflectionTestUtils.setField(settlement, "version", 0L);
+        settlement.setSettlementDate(date);
+        settlement.setTotalPaidAmount(new BigDecimal("20.00"));
+        settlement.setTotalRefundedAmount(new BigDecimal("5.00"));
+        settlement.setPaymentCount(1);
+        settlement.setRefundCount(1);
+        settlement.setInvoiceCount(0);
+        settlement.setStatus(status);
+        return settlement;
     }
 
     private CurrentUserInfo patientUser(Long patientId) {
