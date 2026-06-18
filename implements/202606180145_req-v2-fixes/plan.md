@@ -147,8 +147,9 @@
 结果：v17 已将挂号创建事实源切换到 catalog 排班号源。catalog-service 新增内部 `POST /api/internal/catalog/schedules/{id}/reserve` 预占接口，使用服务令牌 scope `catalog.schedule.reserve`，在事务内按排班锁定校验科室、医生、员工和剩余号源，成功后扣减 `remainingQuota` 并返回排班、科室、医生快照。registration-service 创建挂号时只以 `scheduleId`、患者和租户调用 catalog reserve，医生、科室、日期、时段和挂号费全部来自 catalog 快照；前端传入的兼容快照字段不再作为领域事实，catalog 返回不可预约时不落挂号、不创建收费单。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl catalog-service,registration-service -am test` 通过，覆盖 catalog reserve 应用服务、内部接口 service-token guard、JWT bypass、registration 创建服务和 catalog HTTP client 契约；新增 catalog H2 + JPA repository 集成测试验证预占扣减和无号不扣减（该测试禁用 Flyway，因为现有 catalog Flyway DDL 含 MySQL-only schema 语句），新增 registration H2 + Flyway + JPA/outbox 集成测试验证挂号、outbox payload 和 billing 命令均使用 catalog 事实且忽略伪造前端快照。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
 
-### R19 NEW 门诊与队列读写入口接入角色和归属授权
-任务：outpatient 详情、初诊、诊断、AI 建议、医嘱确认以及 registration 队列叫号/过号/重叫/接诊/完成全部绑定 `@CurrentUser`，按患者本人、医生 profile/科室、护士/管理员角色校验。
+### R19 PASSED 门诊与队列读写入口接入角色和归属授权
+结果：v18 已将 outpatient 外部门诊详情、按挂号查询、初诊、诊断、AI 建议和医嘱确认入口全部绑定 `@CurrentUser`，服务层按 VisitCase 服务端事实校验归属：患者只能读取本人 VisitCase，医生只能读取和写入本人 profile 对应的 VisitCase，同科室护士可读取但不能写诊疗事实，管理员可读取和写入。registration 队列列表、叫号、过号、重叫、接诊和完成入口全部绑定 `@CurrentUser`，服务层按 QueueTicket 服务端事实校验医生 profile、护士科室或管理员角色，患者和跨医生/跨科室用户不能推进他人队列状态；授权失败发生在状态变更和 outbox 写入前。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl registration-service,outpatient-service -am test` 通过，覆盖 registration/outpatient 及依赖模块；新增 controller 契约测试验证外部入口传递 `@CurrentUser`，新增服务层测试覆盖患者、医生、护士、管理员/越权分支；新增 registration H2 + Flyway + JPA/outbox 集成测试验证队列越权不改变真实 QueueTicket 状态且不写 `QueueChangedEvent`，新增 outpatient H2 + Flyway + JPA 集成测试验证 VisitCase 读写归属和未授权写入不落初诊/医嘱。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
 
 ### R20 NEW 主链路幂等与挂号补偿/退号取消账单路径
 任务：为挂号创建、billing 支付、队列推进、医嘱确认、退号补齐 `Idempotency-Key` 强制、请求哈希、响应快照和冲突返回；为 `WAIT_PAY_BILL_PENDING` 增加补偿上下文和重试入口；退号先取消未支付收费单，失败保持原状态。

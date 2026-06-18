@@ -36,13 +36,15 @@ public class OutpatientController {
     }
 
     @GetMapping("/visit-cases/{visitCaseId}")
-    public Result<VisitCaseResponse> getVisitCase(@PathVariable Long visitCaseId) {
-        return Result.success(outpatientApplicationService.getVisitCase(visitCaseId));
+    public Result<VisitCaseResponse> getVisitCase(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long visitCaseId) {
+        return Result.success(outpatientApplicationService.getVisitCase(currentUser, visitCaseId));
     }
 
     @GetMapping("/visit-cases/by-registration")
-    public Result<VisitCaseResponse> getByRegistration(@RequestParam Long registrationId) {
-        return Result.success(outpatientApplicationService.getByRegistration(registrationId));
+    public Result<VisitCaseResponse> getByRegistration(@CurrentUser CurrentUserInfo currentUser,
+            @RequestParam Long registrationId) {
+        return Result.success(outpatientApplicationService.getByRegistration(currentUser, registrationId));
     }
 
     @GetMapping("/visit-overviews/mine")
@@ -56,9 +58,10 @@ public class OutpatientController {
     }
 
     @PutMapping("/visit-cases/{visitCaseId}/initial-consultation")
-    public Result<InitialConsultationResponse> saveInitial(@PathVariable Long visitCaseId,
+    public Result<InitialConsultationResponse> saveInitial(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long visitCaseId,
             @Valid @RequestBody SaveInitialConsultationRequest request) {
-        return Result.success(outpatientApplicationService.saveInitial(visitCaseId, request));
+        return Result.success(outpatientApplicationService.saveInitial(currentUser, visitCaseId, request));
     }
 
     @PostMapping("/visit-cases/{visitCaseId}/diagnoses")
@@ -68,9 +71,10 @@ public class OutpatientController {
     }
 
     @PostMapping("/visit-cases/{visitCaseId}/ai-suggestions")
-    public Result<AiSuggestionDraftResponse> createAiSuggestion(@PathVariable Long visitCaseId,
+    public Result<AiSuggestionDraftResponse> createAiSuggestion(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long visitCaseId,
             @Valid @RequestBody CreateAiSuggestionDraftRequest request) {
-        return Result.success(outpatientApplicationService.createAiSuggestionDraft(visitCaseId, request));
+        return Result.success(outpatientApplicationService.createAiSuggestionDraft(currentUser, visitCaseId, request));
     }
 
     @PostMapping("/visit-cases/{visitCaseId}/medical-orders/confirm")

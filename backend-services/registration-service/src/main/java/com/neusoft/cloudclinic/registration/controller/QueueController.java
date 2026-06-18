@@ -1,6 +1,8 @@
 package com.neusoft.cloudclinic.registration.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.CurrentUser;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.registration.application.RegistrationApplicationService;
 import com.neusoft.cloudclinic.registration.dto.QueueTicketResponse;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -25,39 +27,42 @@ public class QueueController {
     }
 
     @GetMapping
-    public Result<List<QueueTicketResponse>> list(@RequestParam Long doctorProfileId,
+    public Result<List<QueueTicketResponse>> list(@CurrentUser CurrentUserInfo currentUser,
+            @RequestParam Long doctorProfileId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate appointmentDate) {
-        return Result.success(registrationApplicationService.listQueue(doctorProfileId, appointmentDate));
+        return Result.success(registrationApplicationService.listQueue(currentUser, doctorProfileId, appointmentDate));
     }
 
     @PostMapping("/call-next")
-    public Result<QueueTicketResponse> callNext(@RequestParam Long doctorProfileId,
+    public Result<QueueTicketResponse> callNext(@CurrentUser CurrentUserInfo currentUser,
+            @RequestParam Long doctorProfileId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate appointmentDate) {
-        return Result.success(registrationApplicationService.callNext(doctorProfileId, appointmentDate));
+        return Result.success(registrationApplicationService.callNext(currentUser, doctorProfileId, appointmentDate));
     }
 
     @PostMapping("/{ticketId}/call")
-    public Result<QueueTicketResponse> call(@PathVariable Long ticketId) {
-        return Result.success(registrationApplicationService.call(ticketId));
+    public Result<QueueTicketResponse> call(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long ticketId) {
+        return Result.success(registrationApplicationService.call(currentUser, ticketId));
     }
 
     @PostMapping("/{ticketId}/skip")
-    public Result<QueueTicketResponse> skip(@PathVariable Long ticketId) {
-        return Result.success(registrationApplicationService.skip(ticketId));
+    public Result<QueueTicketResponse> skip(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long ticketId) {
+        return Result.success(registrationApplicationService.skip(currentUser, ticketId));
     }
 
     @PostMapping("/{ticketId}/recall")
-    public Result<QueueTicketResponse> recall(@PathVariable Long ticketId) {
-        return Result.success(registrationApplicationService.recall(ticketId));
+    public Result<QueueTicketResponse> recall(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long ticketId) {
+        return Result.success(registrationApplicationService.recall(currentUser, ticketId));
     }
 
     @PostMapping("/{ticketId}/accept")
-    public Result<QueueTicketResponse> accept(@PathVariable Long ticketId) {
-        return Result.success(registrationApplicationService.accept(ticketId));
+    public Result<QueueTicketResponse> accept(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long ticketId) {
+        return Result.success(registrationApplicationService.accept(currentUser, ticketId));
     }
 
     @PostMapping("/{ticketId}/complete")
-    public Result<QueueTicketResponse> complete(@PathVariable Long ticketId) {
-        return Result.success(registrationApplicationService.complete(ticketId));
+    public Result<QueueTicketResponse> complete(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long ticketId) {
+        return Result.success(registrationApplicationService.complete(currentUser, ticketId));
     }
 }

@@ -160,7 +160,7 @@ class RegistrationApplicationServiceTest {
                 3L, LocalDate.now(), QueueTicketStatus.WAITING)).thenReturn(List.of(ticket));
         when(registrationRepository.findById(10L)).thenReturn(Optional.of(paidTargetRegistration()));
 
-        var response = service.callNext(3L, LocalDate.now());
+        var response = service.callNext(doctorUser(), 3L, LocalDate.now());
 
         assertThat(response.status()).isEqualTo(QueueTicketStatus.CALLED);
         assertThat(ticket.getCalledAt()).isNotNull();
@@ -172,12 +172,60 @@ class RegistrationApplicationServiceTest {
     void skipRejectsTicketThatWasNotCalled() {
         when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(queueTicket(QueueTicketStatus.WAITING)));
 
-        assertThatThrownBy(() -> service.skip(21L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.skip(doctorUser(), 21L)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void patientCannotAdvanceQueueTicket() {
+        when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(queueTicket(QueueTicketStatus.CALLED)));
+
+        assertThatThrownBy(() -> service.accept(patientUser(), 21L)).isInstanceOf(BusinessException.class);
+
+        verify(outboxEventPublisher, never()).publish(eq("QueueChangedEvent"), eq("QueueTicket"), any(),
+                any(), eq("registration.queue.changed.v1"), any());
+    }
+
+    @Test
+    void nurseCanSkipTicketInSameDepartment() {
+        QueueTicket ticket = queueTicket(QueueTicketStatus.CALLED);
+        when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(ticket));
+        when(registrationRepository.findById(10L)).thenReturn(Optional.of(paidTargetRegistration()));
+
+        var response = service.skip(nurseUser(), 21L);
+
+        assertThat(response.status()).isEqualTo(QueueTicketStatus.SKIPPED);
+        verify(outboxEventPublisher).publish(eq("QueueChangedEvent"), eq("QueueTicket"), eq(21L),
+                any(), eq("registration.queue.changed.v1"), any());
+    }
+
+    @Test
+    void doctorCannotCallOtherDoctorTicket() {
+        when(queueTicketRepository.findById(21L)).thenReturn(Optional.of(queueTicket(QueueTicketStatus.WAITING)));
+
+        assertThatThrownBy(() -> service.call(otherDoctorUser(), 21L)).isInstanceOf(BusinessException.class);
+
+        verify(outboxEventPublisher, never()).publish(eq("QueueChangedEvent"), eq("QueueTicket"), any(),
+                any(), eq("registration.queue.changed.v1"), any());
     }
 
     private CurrentUserInfo patientUser() {
         return new CurrentUserInfo(1L, "PATIENT", Set.of("PATIENT"), 7L, null,
                 null, null, "default", 1, 1);
+    }
+
+    private CurrentUserInfo doctorUser() {
+        return new CurrentUserInfo(2L, "DOCTOR", Set.of("DOCTOR"), null, 301L,
+                1L, 3L, "default", 1, 1);
+    }
+
+    private CurrentUserInfo otherDoctorUser() {
+        return new CurrentUserInfo(3L, "DOCTOR", Set.of("DOCTOR"), null, 302L,
+                1L, 4L, "default", 1, 1);
+    }
+
+    private CurrentUserInfo nurseUser() {
+        return new CurrentUserInfo(4L, "NURSE", Set.of("NURSE"), null, 401L,
+                1L, null, "default", 1, 1);
     }
 
     private CreateRegistrationRequest createRequest() {

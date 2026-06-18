@@ -153,31 +153,39 @@ public class RegistrationApplicationService {
     }
 
     @Transactional(readOnly = true)
-    public List<QueueTicketResponse> listQueue(Long doctorProfileId, LocalDate appointmentDate) {
-        return queueTicketRepository.findByDoctorProfileIdAndAppointmentDateOrderByQueueNoAsc(
+    public List<QueueTicketResponse> listQueue(CurrentUserInfo currentUser, Long doctorProfileId,
+            LocalDate appointmentDate) {
+        requireQueueListAccess(currentUser, doctorProfileId);
+        List<QueueTicket> tickets = queueTicketRepository.findByDoctorProfileIdAndAppointmentDateOrderByQueueNoAsc(
                         doctorProfileId, appointmentDate == null ? LocalDate.now() : appointmentDate)
-                .stream().map(this::toQueueTicketResponse).toList();
+                .stream().toList();
+        tickets.forEach(ticket -> requireQueueTicketAccess(currentUser, ticket));
+        return tickets.stream().map(this::toQueueTicketResponse).toList();
     }
 
     @Transactional
-    public QueueTicketResponse callNext(Long doctorProfileId, LocalDate appointmentDate) {
+    public QueueTicketResponse callNext(CurrentUserInfo currentUser, Long doctorProfileId, LocalDate appointmentDate) {
+        requireQueueListAccess(currentUser, doctorProfileId);
         QueueTicket ticket = queueTicketRepository.findByDoctorProfileIdAndAppointmentDateAndStatusOrderByQueueNoAsc(
                         doctorProfileId, appointmentDate == null ? LocalDate.now() : appointmentDate,
                         QueueTicketStatus.WAITING)
                 .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requireQueueTicketAccess(currentUser, ticket);
         return callTicket(ticket);
     }
 
     @Transactional
-    public QueueTicketResponse call(Long ticketId) {
+    public QueueTicketResponse call(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = queueTicketRepository.findById(ticketId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requireQueueTicketAccess(currentUser, ticket);
         return callTicket(ticket);
     }
 
     @Transactional
-    public QueueTicketResponse skip(Long ticketId) {
+    public QueueTicketResponse skip(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
+        requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.CALLED) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
@@ -188,8 +196,9 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse recall(Long ticketId) {
+    public QueueTicketResponse recall(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
+        requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.SKIPPED) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
@@ -197,8 +206,9 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse accept(Long ticketId) {
+    public QueueTicketResponse accept(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
+        requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.CALLED) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
@@ -211,8 +221,9 @@ public class RegistrationApplicationService {
     }
 
     @Transactional
-    public QueueTicketResponse complete(Long ticketId) {
+    public QueueTicketResponse complete(CurrentUserInfo currentUser, Long ticketId) {
         QueueTicket ticket = requireTicket(ticketId);
+        requireQueueTicketAccess(currentUser, ticket);
         if (ticket.getStatus() != QueueTicketStatus.IN_CONSULTATION) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
@@ -253,6 +264,44 @@ public class RegistrationApplicationService {
             throw new BusinessException(ErrorCode.AUTH_REQUIRED);
         }
         return currentUser.getPatientId();
+    }
+
+    private void requireQueueListAccess(CurrentUserInfo currentUser, Long doctorProfileId) {
+        if (currentUser == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        if ("ADMIN".equals(currentUser.getActiveRole())) {
+            return;
+        }
+        if ("DOCTOR".equals(currentUser.getActiveRole())
+                && currentUser.getProfileId() != null
+                && currentUser.getProfileId().equals(doctorProfileId)) {
+            return;
+        }
+        if ("NURSE".equals(currentUser.getActiveRole()) && currentUser.getDepartmentId() != null) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+
+    private void requireQueueTicketAccess(CurrentUserInfo currentUser, QueueTicket ticket) {
+        if (currentUser == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        if ("ADMIN".equals(currentUser.getActiveRole())) {
+            return;
+        }
+        if ("DOCTOR".equals(currentUser.getActiveRole())
+                && currentUser.getProfileId() != null
+                && currentUser.getProfileId().equals(ticket.getDoctorProfileId())) {
+            return;
+        }
+        if ("NURSE".equals(currentUser.getActiveRole())
+                && currentUser.getDepartmentId() != null
+                && currentUser.getDepartmentId().equals(ticket.getDepartmentId())) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN);
     }
 
     private RegistrationResponse toRegistrationResponse(Registration registration) {

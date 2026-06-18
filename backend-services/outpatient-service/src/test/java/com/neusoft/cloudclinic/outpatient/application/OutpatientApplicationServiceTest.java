@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.outpatient.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -98,7 +99,7 @@ class OutpatientApplicationServiceTest {
         when(diagnosisRepository.findByVisitCaseIdOrderByIdAsc(101L)).thenReturn(List.of(new DiagnosisRecord()));
         when(medicalOrderRepository.findByVisitCaseIdOrderByIdAsc(101L)).thenReturn(List.of(new MedicalOrder()));
 
-        assertThat(service.getVisitCase(101L).visitNo()).isEqualTo("VIS101");
+        assertThat(service.getVisitCase(patientUser(), 101L).visitNo()).isEqualTo("VIS101");
         var overview = service.listMine(patientUser()).get(0);
         assertThat(overview.hasInitialConsultation()).isTrue();
         assertThat(overview.diagnosisCount()).isEqualTo(1);
@@ -115,7 +116,7 @@ class OutpatientApplicationServiceTest {
             return saved;
         });
 
-        var response = service.saveInitial(101L,
+        var response = service.saveInitial(doctorUser(), 101L,
                 new SaveInitialConsultationRequest("头痛", "持续三天", "体温正常"));
 
         assertThat(response.id()).isEqualTo(201L);
@@ -147,7 +148,7 @@ class OutpatientApplicationServiceTest {
             return saved;
         });
 
-        var response = service.createAiSuggestionDraft(101L,
+        var response = service.createAiSuggestionDraft(doctorUser(), 101L,
                 new CreateAiSuggestionDraftRequest(SuggestionType.MEDICAL_ORDER, "{\"orders\":[]}", "mock"));
 
         assertThat(response.id()).isEqualTo(401L);
@@ -172,6 +173,37 @@ class OutpatientApplicationServiceTest {
         assertThat(visitCase.getStatus()).isEqualTo(VisitCaseStatus.ORDER_CONFIRMED);
         verify(outboxEventPublisher).publish(eq("MedicalOrderConfirmedEvent"), eq("MedicalOrder"), eq(501L),
                 isNull(), eq("medical-order.confirmed.v1"), org.mockito.ArgumentMatchers.anyMap());
+    }
+
+    @Test
+    void patientCannotReadOtherPatientVisitCase() {
+        when(visitCaseRepository.findById(101L)).thenReturn(Optional.of(visitCase()));
+
+        assertThatThrownBy(() -> service.getVisitCase(otherPatientUser(), 101L))
+                .isInstanceOf(com.neusoft.cloudclinic.common.exception.BusinessException.class);
+    }
+
+    @Test
+    void sameDepartmentNurseCanReadButCannotWriteVisitCase() {
+        when(visitCaseRepository.findById(101L)).thenReturn(Optional.of(visitCase()));
+
+        assertThat(service.getVisitCase(nurseUser(), 101L).id()).isEqualTo(101L);
+        assertThatThrownBy(() -> service.saveInitial(nurseUser(), 101L,
+                new SaveInitialConsultationRequest("头痛", "持续三天", "体温正常")))
+                .isInstanceOf(com.neusoft.cloudclinic.common.exception.BusinessException.class);
+        verify(initialRepository, never()).save(any());
+    }
+
+    @Test
+    void doctorCannotWriteOtherDoctorVisitCase() {
+        when(visitCaseRepository.findById(101L)).thenReturn(Optional.of(visitCase()));
+
+        assertThatThrownBy(() -> service.confirmMedicalOrder(otherDoctorUser(), 101L,
+                new ConfirmMedicalOrderRequest(MedicalOrderType.EXAMINATION, 6001L, "胸部CT", 1, "必要时复查")))
+                .isInstanceOf(com.neusoft.cloudclinic.common.exception.BusinessException.class);
+
+        verify(medicalOrderRepository, never()).save(any());
+        verify(outboxEventPublisher, never()).publish(eq("MedicalOrderConfirmedEvent"), any(), any(), any(), any(), any());
     }
 
     private ApplyRegistrationPaidEventRequest paidEvent() {
@@ -201,8 +233,23 @@ class OutpatientApplicationServiceTest {
                 null, null, null, "default", 1L, 1L);
     }
 
+    private CurrentUserInfo otherPatientUser() {
+        return new CurrentUserInfo(3L, "PATIENT", Set.of("PATIENT"), 999L,
+                null, null, null, "default", 1L, 1L);
+    }
+
     private CurrentUserInfo doctorUser() {
         return new CurrentUserInfo(2L, "DOCTOR", Set.of("DOCTOR"), null,
                 301L, 12L, 21L, "default", 1L, 1L);
+    }
+
+    private CurrentUserInfo otherDoctorUser() {
+        return new CurrentUserInfo(4L, "DOCTOR", Set.of("DOCTOR"), null,
+                302L, 12L, 22L, "default", 1L, 1L);
+    }
+
+    private CurrentUserInfo nurseUser() {
+        return new CurrentUserInfo(5L, "NURSE", Set.of("NURSE"), null,
+                401L, 12L, null, "default", 1L, 1L);
     }
 }

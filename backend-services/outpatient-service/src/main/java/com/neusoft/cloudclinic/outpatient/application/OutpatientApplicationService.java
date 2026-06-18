@@ -65,15 +65,18 @@ public class OutpatientApplicationService {
     }
 
     @Transactional(readOnly = true)
-    public VisitCaseResponse getVisitCase(Long visitCaseId) {
-        return toVisitCaseResponse(requireVisitCase(visitCaseId));
+    public VisitCaseResponse getVisitCase(CurrentUserInfo currentUser, Long visitCaseId) {
+        VisitCase visitCase = requireVisitCase(visitCaseId);
+        requireVisitCaseReadAccess(currentUser, visitCase);
+        return toVisitCaseResponse(visitCase);
     }
 
     @Transactional(readOnly = true)
-    public VisitCaseResponse getByRegistration(Long registrationId) {
-        return visitCaseRepository.findByRegistrationId(registrationId)
-                .map(this::toVisitCaseResponse)
+    public VisitCaseResponse getByRegistration(CurrentUserInfo currentUser, Long registrationId) {
+        VisitCase visitCase = visitCaseRepository.findByRegistrationId(registrationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requireVisitCaseReadAccess(currentUser, visitCase);
+        return toVisitCaseResponse(visitCase);
     }
 
     @Transactional(readOnly = true)
@@ -91,8 +94,10 @@ public class OutpatientApplicationService {
     }
 
     @Transactional
-    public InitialConsultationResponse saveInitial(Long visitCaseId, SaveInitialConsultationRequest request) {
-        requireVisitCase(visitCaseId);
+    public InitialConsultationResponse saveInitial(CurrentUserInfo currentUser, Long visitCaseId,
+            SaveInitialConsultationRequest request) {
+        VisitCase visitCase = requireVisitCase(visitCaseId);
+        requireVisitCaseWriteAccess(currentUser, visitCase);
         InitialConsultationRecord record = initialRepository.findByVisitCaseId(visitCaseId)
                 .orElseGet(InitialConsultationRecord::new);
         record.setVisitCaseId(visitCaseId);
@@ -106,7 +111,8 @@ public class OutpatientApplicationService {
     @Transactional
     public DiagnosisResponse saveDiagnosis(CurrentUserInfo currentUser, Long visitCaseId,
             SaveDiagnosisRequest request) {
-        requireVisitCase(visitCaseId);
+        VisitCase visitCase = requireVisitCase(visitCaseId);
+        requireVisitCaseWriteAccess(currentUser, visitCase);
         DiagnosisRecord record = new DiagnosisRecord();
         record.setVisitCaseId(visitCaseId);
         record.setDiagnosisCode(request.diagnosisCode());
@@ -118,9 +124,10 @@ public class OutpatientApplicationService {
     }
 
     @Transactional
-    public AiSuggestionDraftResponse createAiSuggestionDraft(Long visitCaseId,
+    public AiSuggestionDraftResponse createAiSuggestionDraft(CurrentUserInfo currentUser, Long visitCaseId,
             CreateAiSuggestionDraftRequest request) {
-        requireVisitCase(visitCaseId);
+        VisitCase visitCase = requireVisitCase(visitCaseId);
+        requireVisitCaseWriteAccess(currentUser, visitCase);
         AiSuggestionDraft draft = new AiSuggestionDraft();
         draft.setVisitCaseId(visitCaseId);
         draft.setSuggestionType(request.suggestionType());
@@ -135,6 +142,7 @@ public class OutpatientApplicationService {
     public MedicalOrderResponse confirmMedicalOrder(CurrentUserInfo currentUser, Long visitCaseId,
             ConfirmMedicalOrderRequest request) {
         VisitCase visitCase = requireVisitCase(visitCaseId);
+        requireVisitCaseWriteAccess(currentUser, visitCase);
         MedicalOrder order = new MedicalOrder();
         order.setVisitCaseId(visitCaseId);
         order.setOrderType(request.orderType());
@@ -211,17 +219,59 @@ public class OutpatientApplicationService {
     }
 
     private Long requirePatientId(CurrentUserInfo currentUser) {
-        if (currentUser == null || currentUser.getPatientId() == null) {
-            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        if (currentUser == null || currentUser.getPatientId() == null
+                || !"PATIENT".equals(currentUser.getActiveRole())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return currentUser.getPatientId();
     }
 
     private Long requireDoctorProfileId(CurrentUserInfo currentUser) {
-        if (currentUser == null || currentUser.getProfileId() == null) {
-            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        if (currentUser == null || currentUser.getProfileId() == null
+                || !"DOCTOR".equals(currentUser.getActiveRole())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return currentUser.getProfileId();
+    }
+
+    private void requireVisitCaseReadAccess(CurrentUserInfo currentUser, VisitCase visitCase) {
+        if (currentUser == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        if ("ADMIN".equals(currentUser.getActiveRole())) {
+            return;
+        }
+        if ("PATIENT".equals(currentUser.getActiveRole())
+                && currentUser.getPatientId() != null
+                && currentUser.getPatientId().equals(visitCase.getPatientId())) {
+            return;
+        }
+        if ("DOCTOR".equals(currentUser.getActiveRole())
+                && currentUser.getProfileId() != null
+                && currentUser.getProfileId().equals(visitCase.getDoctorProfileId())) {
+            return;
+        }
+        if ("NURSE".equals(currentUser.getActiveRole())
+                && currentUser.getDepartmentId() != null
+                && currentUser.getDepartmentId().equals(visitCase.getDepartmentId())) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+
+    private void requireVisitCaseWriteAccess(CurrentUserInfo currentUser, VisitCase visitCase) {
+        if (currentUser == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        if ("ADMIN".equals(currentUser.getActiveRole())) {
+            return;
+        }
+        if ("DOCTOR".equals(currentUser.getActiveRole())
+                && currentUser.getProfileId() != null
+                && currentUser.getProfileId().equals(visitCase.getDoctorProfileId())) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN);
     }
 
     private VisitOverviewResponse toOverview(VisitCase visitCase) {
