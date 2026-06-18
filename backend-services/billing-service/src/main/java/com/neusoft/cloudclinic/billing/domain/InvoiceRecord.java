@@ -8,6 +8,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
+import java.math.BigDecimal;
 
 @Entity
 @Table(name = "invoice_record")
@@ -18,6 +19,9 @@ public class InvoiceRecord extends BaseEntity {
 
     @Column(name = "charge_bill_id", nullable = false)
     private Long chargeBillId;
+
+    @Column(name = "invoice_amount", nullable = false, precision = 12, scale = 2)
+    private BigDecimal invoiceAmount = BigDecimal.ZERO;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
@@ -46,6 +50,14 @@ public class InvoiceRecord extends BaseEntity {
 
     public void setChargeBillId(Long chargeBillId) {
         this.chargeBillId = chargeBillId;
+    }
+
+    public BigDecimal getInvoiceAmount() {
+        return invoiceAmount;
+    }
+
+    public void setInvoiceAmount(BigDecimal invoiceAmount) {
+        this.invoiceAmount = invoiceAmount;
     }
 
     public InvoiceStatus getStatus() {

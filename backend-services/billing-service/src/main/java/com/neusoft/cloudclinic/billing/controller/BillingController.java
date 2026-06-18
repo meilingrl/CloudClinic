@@ -5,8 +5,10 @@ import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementAdjustmentRequest;
 import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.ExportSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.InvoiceResponse;
 import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
@@ -121,6 +123,22 @@ public class BillingController {
             @PathVariable Long settlementId,
             @Valid @RequestBody(required = false) ConfirmSettlementRequest request) {
         return Result.success(billingApplicationService.confirmSettlementForOperator(currentUser, settlementId,
+                request));
+    }
+
+    @PostMapping("/settlements/{settlementId}/adjustments/confirm")
+    public Result<SettlementResponse> confirmSettlementAdjustment(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long settlementId,
+            @Valid @RequestBody ConfirmSettlementAdjustmentRequest request) {
+        return Result.success(billingApplicationService.confirmSettlementAdjustmentForOperator(currentUser,
+                settlementId, request));
+    }
+
+    @PostMapping("/settlements/{settlementId}/export")
+    public Result<SettlementResponse> exportSettlement(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long settlementId,
+            @Valid @RequestBody(required = false) ExportSettlementRequest request) {
+        return Result.success(billingApplicationService.exportSettlementForOperator(currentUser, settlementId,
                 request));
     }
 }

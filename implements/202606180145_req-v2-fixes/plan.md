@@ -92,3 +92,9 @@
 ## R9 PASSED 收费日结入口接入收费员/管理员授权
 结果：v8 已将 billing-service 外部日结生成、日结查询和日结确认入口绑定到 `@CurrentUser CurrentUserInfo`，新增 `createSettlementForOperator(...)`、`getSettlementForOperator(...)` 与 `confirmSettlementForOperator(...)`，服务层先校验 `activeRole` 为 `CASHIER` 或 `ADMIN` 且 `accountId` 存在；日结确认写入 `SettlementRecord.confirmedBy` 时使用当前账号 ID，请求体 `ConfirmSettlementRequest.operatorId` 仅保留兼容字段，遗留内部/应用方法语义保持不变。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl billing-service test` 通过 108 个用例，失败 0 个；Enforcer、Controller 测试、Service 单元测试、JWT/安全配置测试和 `BillingInvoiceAuditingIntegrationTest` 均通过。
+
+---
+
+## R10 PASSED 收费日结口径增强、差异调整和导出审计
+结果：v9 已增强 billing-service 日结事实口径：发票记录新增 `invoiceAmount` 并在开票时固化账单金额；日结生成按真实 `payment_record`、`refund_record` 和 `invoice_record` 统计支付成功金额/笔数、退款成功金额/笔数、人工关闭退款金额/笔数、发票金额/数量；新增日结差异调整确认和日结导出接口，均绑定当前 `CASHIER`/`ADMIN` JWT 账号，持久化调整金额、调整原因、调整确认人、导出人、导出格式和导出次数；新增 `SettlementAdjustmentConfirmedEvent` 与 `SettlementExportedEvent`，并扩展日结事件 payload 覆盖新增资金和审计字段。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl billing-service -am test` 通过 billing 及依赖模块测试，billing-service 115 个用例失败 0 个；随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。`BillingInvoiceAuditingIntegrationTest` 使用 H2 + Flyway 真实迁移和真实 JPA repository 验证 v1.3.0 schema、发票金额、人工关闭退款口径、差异调整确认、日结确认和导出审计持久化。

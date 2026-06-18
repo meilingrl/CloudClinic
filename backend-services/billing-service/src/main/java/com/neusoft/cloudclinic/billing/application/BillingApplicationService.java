@@ -16,10 +16,12 @@ import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementAdjustmentRequest;
 import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillResult;
 import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.ExportSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.InvoiceResponse;
 import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
@@ -366,6 +368,42 @@ public class BillingApplicationService {
         return confirmSettlementWithOperator(settlementId, operatorId);
     }
 
+    @Transactional
+    public SettlementResponse confirmSettlementAdjustmentForOperator(CurrentUserInfo currentUser, Long settlementId,
+            ConfirmSettlementAdjustmentRequest request) {
+        String operatorId = requireBillingOperator(currentUser);
+        SettlementRecord settlement = requireSettlement(settlementId);
+        if (settlement.getStatus() != SettlementStatus.GENERATED
+                && settlement.getStatus() != SettlementStatus.CONFIRMED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+        }
+        settlement.setAdjustmentAmount(request.adjustmentAmount());
+        settlement.setAdjustmentReason(request.reason());
+        settlement.setAdjustmentConfirmedAt(LocalDateTime.now());
+        settlement.setAdjustmentConfirmedBy(operatorId);
+        publishSettlement("SettlementAdjustmentConfirmedEvent",
+                "billing.settlement.adjustment-confirmed.v1", settlement);
+        return toSettlementResponse(settlement);
+    }
+
+    @Transactional
+    public SettlementResponse exportSettlementForOperator(CurrentUserInfo currentUser, Long settlementId,
+            ExportSettlementRequest request) {
+        String operatorId = requireBillingOperator(currentUser);
+        SettlementRecord settlement = requireSettlement(settlementId);
+        if (settlement.getStatus() != SettlementStatus.CONFIRMED
+                && settlement.getStatus() != SettlementStatus.LOCKED) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "only confirmed settlements can be exported");
+        }
+        settlement.setExportedAt(LocalDateTime.now());
+        settlement.setExportedBy(operatorId);
+        settlement.setExportFormat(request == null || request.exportFormat() == null
+                || request.exportFormat().isBlank() ? "CSV" : request.exportFormat().trim());
+        settlement.setExportCount(settlement.getExportCount() + 1);
+        publishSettlement("SettlementExportedEvent", "billing.settlement.exported.v1", settlement);
+        return toSettlementResponse(settlement);
+    }
+
     private SettlementResponse confirmSettlementWithOperator(Long settlementId, String operatorId) {
         SettlementRecord settlement = requireSettlement(settlementId);
         if (settlement.getStatus() != SettlementStatus.GENERATED) {
@@ -488,6 +526,7 @@ public class BillingApplicationService {
         InvoiceRecord invoice = new InvoiceRecord();
         invoice.setInvoiceNo("INV" + UUID.randomUUID().toString().replace("-", "").substring(0, 22));
         invoice.setChargeBillId(bill.getId());
+        invoice.setInvoiceAmount(bill.getTotalAmount());
         invoice.setStatus(InvoiceStatus.ISSUED);
         invoice.setIssuedAt(LocalDateTime.now());
         invoice.setPrintedCount(1);
@@ -502,15 +541,24 @@ public class BillingApplicationService {
         List<PaymentRecord> payments = paymentRecordRepository.findByPaidAtBetween(start, end);
         List<RefundRecord> refunds = refundRecordRepository.findByStatusAndProcessedAtBetween(
                 RefundStatus.SUCCEEDED, start, end);
+        List<RefundRecord> manualClosedRefunds = refundRecordRepository.findByStatusAndClosedAtBetween(
+                RefundStatus.MANUAL_CLOSED, start, end);
+        List<InvoiceRecord> invoices = invoiceRecordRepository.findByStatusAndIssuedAtBetween(
+                InvoiceStatus.ISSUED, start, end);
         SettlementRecord settlement = new SettlementRecord();
         settlement.setSettlementDate(settlementDate);
         settlement.setTotalPaidAmount(payments.stream().map(PaymentRecord::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add));
         settlement.setTotalRefundedAmount(refunds.stream().map(RefundRecord::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add));
+        settlement.setTotalManualClosedRefundAmount(manualClosedRefunds.stream().map(RefundRecord::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add));
+        settlement.setTotalInvoiceAmount(invoices.stream().map(InvoiceRecord::getInvoiceAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add));
         settlement.setPaymentCount(payments.size());
         settlement.setRefundCount(refunds.size());
-        settlement.setInvoiceCount(0);
+        settlement.setManualClosedRefundCount(manualClosedRefunds.size());
+        settlement.setInvoiceCount(invoices.size());
         settlement.setStatus(SettlementStatus.GENERATED);
         settlementRecordRepository.save(settlement);
         publishSettlement("SettlementGeneratedEvent", "billing.settlement.generated.v1", settlement);
@@ -558,15 +606,27 @@ public class BillingApplicationService {
     }
 
     private void publishSettlement(String eventType, String routingKey, SettlementRecord settlement) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("settlementId", settlement.getId());
+        payload.put("settlementDate", settlement.getSettlementDate().toString());
+        payload.put("totalPaidAmount", settlement.getTotalPaidAmount());
+        payload.put("totalRefundedAmount", settlement.getTotalRefundedAmount());
+        payload.put("totalManualClosedRefundAmount", settlement.getTotalManualClosedRefundAmount());
+        payload.put("totalInvoiceAmount", settlement.getTotalInvoiceAmount());
+        payload.put("adjustmentAmount", settlement.getAdjustmentAmount());
+        payload.put("paymentCount", settlement.getPaymentCount());
+        payload.put("refundCount", settlement.getRefundCount());
+        payload.put("manualClosedRefundCount", settlement.getManualClosedRefundCount());
+        payload.put("invoiceCount", settlement.getInvoiceCount());
+        payload.put("confirmedBy", settlement.getConfirmedBy());
+        payload.put("adjustmentConfirmedBy", settlement.getAdjustmentConfirmedBy());
+        payload.put("adjustmentReason", settlement.getAdjustmentReason());
+        payload.put("exportedBy", settlement.getExportedBy());
+        payload.put("exportFormat", settlement.getExportFormat());
+        payload.put("exportCount", settlement.getExportCount());
+        payload.put("status", settlement.getStatus().name());
         outboxEventPublisher.publish(eventType, "SettlementRecord", settlement.getId(), settlement.getVersion(),
-                routingKey, "SETTLEMENT", Map.of(
-                        "settlementId", settlement.getId(),
-                        "settlementDate", settlement.getSettlementDate().toString(),
-                        "totalPaidAmount", settlement.getTotalPaidAmount(),
-                        "totalRefundedAmount", settlement.getTotalRefundedAmount(),
-                        "paymentCount", settlement.getPaymentCount(),
-                        "refundCount", settlement.getRefundCount(),
-                        "status", settlement.getStatus().name()));
+                routingKey, "SETTLEMENT", payload);
     }
 
     private ChargeBillResponse toChargeBillResponse(ChargeBill bill) {
@@ -586,14 +646,18 @@ public class BillingApplicationService {
     private InvoiceResponse toInvoiceResponse(InvoiceRecord invoice) {
         return new InvoiceResponse(invoice.getId(), invoice.getInvoiceNo(), invoice.getChargeBillId(),
                 invoice.getStatus(), invoice.getIssuedAt(), invoice.getPrintedCount(),
-                invoice.getLastPrintedAt(), invoice.getVersion());
+                invoice.getLastPrintedAt(), invoice.getInvoiceAmount(), invoice.getVersion());
     }
 
     private SettlementResponse toSettlementResponse(SettlementRecord settlement) {
         return new SettlementResponse(settlement.getId(), settlement.getSettlementDate(),
                 settlement.getTotalPaidAmount(), settlement.getTotalRefundedAmount(),
-                settlement.getPaymentCount(), settlement.getRefundCount(), settlement.getInvoiceCount(),
+                settlement.getTotalManualClosedRefundAmount(), settlement.getTotalInvoiceAmount(),
+                settlement.getAdjustmentAmount(), settlement.getPaymentCount(), settlement.getRefundCount(),
+                settlement.getManualClosedRefundCount(), settlement.getInvoiceCount(),
                 settlement.getStatus(), settlement.getConfirmedAt(), settlement.getConfirmedBy(),
-                settlement.getVersion());
+                settlement.getAdjustmentConfirmedAt(), settlement.getAdjustmentConfirmedBy(),
+                settlement.getAdjustmentReason(), settlement.getExportedAt(), settlement.getExportedBy(),
+                settlement.getExportFormat(), settlement.getExportCount(), settlement.getVersion());
     }
 }

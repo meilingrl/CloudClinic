@@ -10,8 +10,10 @@ import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementAdjustmentRequest;
 import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.ExportSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.InvoiceResponse;
 import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
@@ -345,6 +347,47 @@ class BillingControllerTest {
                 .andExpect(jsonPath("$.data.id").value(401));
 
         verify(billingApplicationService).getSettlementForOperator(CurrentUserResolverConfig.ADMIN_USER, 401L);
+    }
+
+    @Test
+    void confirmSettlementAdjustmentBindsCurrentOperatorSettlementIdAndBody() throws Exception {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        when(billingApplicationService.confirmSettlementAdjustmentForOperator(
+                eq(CurrentUserResolverConfig.ADMIN_USER), eq(401L), any()))
+                .thenReturn(settlement(401L, date, SettlementStatus.GENERATED, null));
+
+        mockMvc.perform(post("/api/billing/settlements/401/adjustments/confirm")
+                        .header("Authorization", CurrentUserResolverConfig.ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"adjustmentAmount\":1.25,\"reason\":\"cash diff\",\"operatorId\":\"client\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(401));
+
+        verify(billingApplicationService).confirmSettlementAdjustmentForOperator(
+                eq(CurrentUserResolverConfig.ADMIN_USER), eq(401L),
+                argThat((ConfirmSettlementAdjustmentRequest request) ->
+                        request.adjustmentAmount().compareTo(new BigDecimal("1.25")) == 0
+                                && "cash diff".equals(request.reason())
+                                && "client".equals(request.operatorId())));
+    }
+
+    @Test
+    void exportSettlementBindsCurrentOperatorSettlementIdAndBody() throws Exception {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        when(billingApplicationService.exportSettlementForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                eq(401L), any())).thenReturn(settlement(401L, date, SettlementStatus.CONFIRMED, "1001"));
+
+        mockMvc.perform(post("/api/billing/settlements/401/export")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"exportFormat\":\"XLSX\",\"operatorId\":\"client\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(401));
+
+        verify(billingApplicationService).exportSettlementForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                eq(401L), argThat((ExportSettlementRequest request) ->
+                        "XLSX".equals(request.exportFormat())
+                                && "client".equals(request.operatorId())));
     }
 
     private ChargeBillResponse chargeBill() {

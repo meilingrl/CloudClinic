@@ -14,8 +14,10 @@ import com.neusoft.cloudclinic.billing.domain.SettlementStatus;
 import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementAdjustmentRequest;
 import com.neusoft.cloudclinic.billing.dto.ConfirmSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateSettlementRequest;
+import com.neusoft.cloudclinic.billing.dto.ExportSettlementRequest;
 import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.CreateChargeBillRequest;
@@ -939,6 +941,10 @@ class BillingApplicationServiceTest {
                 .thenReturn(List.of(payment(100L, 99L, "20.00")));
         when(refundRecordRepository.findByStatusAndProcessedAtBetween(eq(RefundStatus.SUCCEEDED), any(), any()))
                 .thenReturn(List.of(refund(201L, 99L, RefundStatus.SUCCEEDED, "5.00")));
+        when(refundRecordRepository.findByStatusAndClosedAtBetween(eq(RefundStatus.MANUAL_CLOSED), any(), any()))
+                .thenReturn(List.of(refund(203L, 99L, RefundStatus.MANUAL_CLOSED, "3.00")));
+        when(invoiceRecordRepository.findByStatusAndIssuedAtBetween(eq(InvoiceStatus.ISSUED), any(), any()))
+                .thenReturn(List.of(issuedInvoice(301L, 99L)));
         when(settlementRecordRepository.save(any(SettlementRecord.class))).thenAnswer(invocation -> {
             SettlementRecord settlement = invocation.getArgument(0);
             ReflectionTestUtils.setField(settlement, "id", 401L);
@@ -952,11 +958,15 @@ class BillingApplicationServiceTest {
         assertThat(response.id()).isEqualTo(401L);
         assertThat(response.totalPaidAmount()).isEqualByComparingTo("20.00");
         assertThat(response.totalRefundedAmount()).isEqualByComparingTo("5.00");
+        assertThat(response.totalManualClosedRefundAmount()).isEqualByComparingTo("3.00");
+        assertThat(response.totalInvoiceAmount()).isEqualByComparingTo("20.00");
         verify(settlementRecordRepository).save(argThat(settlement ->
                 date.equals(settlement.getSettlementDate())
                         && settlement.getStatus() == SettlementStatus.GENERATED
                         && settlement.getPaymentCount() == 1
-                        && settlement.getRefundCount() == 1));
+                        && settlement.getRefundCount() == 1
+                        && settlement.getManualClosedRefundCount() == 1
+                        && settlement.getInvoiceCount() == 1));
         verify(outboxEventPublisher).publish(eq("SettlementGeneratedEvent"), eq("SettlementRecord"), eq(401L),
                 eq(0L), eq("billing.settlement.generated.v1"), eq("SETTLEMENT"), any());
     }
@@ -1003,6 +1013,70 @@ class BillingApplicationServiceTest {
         assertThat(settlement.getConfirmedAt()).isNotNull();
         verify(outboxEventPublisher).publish(eq("SettlementLockedEvent"), eq("SettlementRecord"), eq(401L),
                 eq(0L), eq("billing.settlement.locked.v1"), eq("SETTLEMENT"), any());
+    }
+
+    @Test
+    void confirmSettlementAdjustmentForOperatorUsesCurrentAccountIdAndPublishesEvent() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        SettlementRecord settlement = settlement(401L, date, SettlementStatus.GENERATED);
+        when(settlementRecordRepository.findById(401L)).thenReturn(Optional.of(settlement));
+
+        var response = service.confirmSettlementAdjustmentForOperator(billingOperator("ADMIN", 1002L), 401L,
+                new ConfirmSettlementAdjustmentRequest(new BigDecimal("1.25"), "cash diff", "client"));
+
+        assertThat(response.adjustmentAmount()).isEqualByComparingTo("1.25");
+        assertThat(response.adjustmentConfirmedBy()).isEqualTo("1002");
+        assertThat(response.adjustmentReason()).isEqualTo("cash diff");
+        assertThat(settlement.getAdjustmentConfirmedAt()).isNotNull();
+        verify(outboxEventPublisher).publish(eq("SettlementAdjustmentConfirmedEvent"), eq("SettlementRecord"),
+                eq(401L), eq(0L), eq("billing.settlement.adjustment-confirmed.v1"), eq("SETTLEMENT"), any());
+    }
+
+    @Test
+    void exportSettlementForOperatorRequiresConfirmedSettlementAndPublishesEvent() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        SettlementRecord settlement = settlement(401L, date, SettlementStatus.CONFIRMED);
+        when(settlementRecordRepository.findById(401L)).thenReturn(Optional.of(settlement));
+
+        var response = service.exportSettlementForOperator(billingOperator("CASHIER", 1001L), 401L,
+                new ExportSettlementRequest("XLSX", "client"));
+
+        assertThat(response.exportedBy()).isEqualTo("1001");
+        assertThat(response.exportFormat()).isEqualTo("XLSX");
+        assertThat(response.exportCount()).isEqualTo(1);
+        assertThat(settlement.getExportedAt()).isNotNull();
+        verify(outboxEventPublisher).publish(eq("SettlementExportedEvent"), eq("SettlementRecord"),
+                eq(401L), eq(0L), eq("billing.settlement.exported.v1"), eq("SETTLEMENT"), any());
+    }
+
+    @Test
+    void settlementAdjustmentAndExportRejectUnauthorizedBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.confirmSettlementAdjustmentForOperator(userWithRole("PATIENT", 1001L),
+                401L, new ConfirmSettlementAdjustmentRequest(new BigDecimal("1.25"), "cash diff", "client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.exportSettlementForOperator(billingOperator("ADMIN", null), 401L,
+                new ExportSettlementRequest("CSV", "client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(settlementRecordRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void exportSettlementForOperatorRejectsGeneratedSettlement() {
+        LocalDate date = LocalDate.of(2026, 6, 17);
+        SettlementRecord settlement = settlement(401L, date, SettlementStatus.GENERATED);
+        when(settlementRecordRepository.findById(401L)).thenReturn(Optional.of(settlement));
+
+        assertThatThrownBy(() -> service.exportSettlementForOperator(billingOperator("ADMIN", 1002L), 401L,
+                new ExportSettlementRequest("CSV", "client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        assertThat(settlement.getExportCount()).isZero();
+        verifyNoInteractions(outboxEventPublisher);
     }
 
     @Test
@@ -1098,6 +1172,10 @@ class BillingApplicationServiceTest {
                 .thenReturn(List.of(payment(100L, 99L, "20.00")));
         when(refundRecordRepository.findByStatusAndProcessedAtBetween(eq(RefundStatus.SUCCEEDED), any(), any()))
                 .thenReturn(List.of(refund(201L, 99L, RefundStatus.SUCCEEDED, "5.00")));
+        when(refundRecordRepository.findByStatusAndClosedAtBetween(eq(RefundStatus.MANUAL_CLOSED), any(), any()))
+                .thenReturn(List.of());
+        when(invoiceRecordRepository.findByStatusAndIssuedAtBetween(eq(InvoiceStatus.ISSUED), any(), any()))
+                .thenReturn(List.of(issuedInvoice(301L, 99L)));
         when(settlementRecordRepository.save(any(SettlementRecord.class))).thenAnswer(invocation -> {
             SettlementRecord settlement = invocation.getArgument(0);
             ReflectionTestUtils.setField(settlement, "id", 401L);
@@ -1108,6 +1186,8 @@ class BillingApplicationServiceTest {
         var settlement = service.createSettlement(new CreateSettlementRequest(date));
         assertThat(settlement.totalPaidAmount()).isEqualByComparingTo("20.00");
         assertThat(settlement.totalRefundedAmount()).isEqualByComparingTo("5.00");
+        assertThat(settlement.invoiceCount()).isEqualTo(1);
+        assertThat(settlement.totalInvoiceAmount()).isEqualByComparingTo("20.00");
         verify(outboxEventPublisher).publish(eq("SettlementGeneratedEvent"), eq("SettlementRecord"), eq(401L),
                 eq(0L), eq("billing.settlement.generated.v1"), eq("SETTLEMENT"), any());
     }
@@ -1176,6 +1256,7 @@ class BillingApplicationServiceTest {
         ReflectionTestUtils.setField(invoice, "version", 0L);
         invoice.setInvoiceNo("INV" + id);
         invoice.setChargeBillId(chargeBillId);
+        invoice.setInvoiceAmount(new BigDecimal("20.00"));
         invoice.setStatus(status);
         invoice.setIssuedAt(LocalDateTime.now().minusMinutes(5));
         invoice.setPrintedCount(1);
