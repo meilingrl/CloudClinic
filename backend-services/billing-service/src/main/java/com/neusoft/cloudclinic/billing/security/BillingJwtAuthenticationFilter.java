@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets;
 
 public class BillingJwtAuthenticationFilter extends OncePerRequestFilter {
 
-    private static final String BEARER_PREFIX = "Bearer ";
+    private static final String BEARER_SCHEME = "Bearer";
 
     private final JwtTokenProvider jwtTokenProvider;
     private final ObjectMapper objectMapper;
@@ -54,12 +54,12 @@ public class BillingJwtAuthenticationFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
         String authorization = request.getHeader("Authorization");
-        if (authorization == null || !authorization.startsWith(BEARER_PREFIX)) {
+        if (!isBearerAuthorization(authorization)) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        String token = authorization.substring(BEARER_PREFIX.length()).trim();
+        String token = extractBearerToken(authorization);
         if (token.isBlank()) {
             writeFailure(response, ErrorCode.AUTH_REQUIRED);
             return;
@@ -86,6 +86,22 @@ public class BillingJwtAuthenticationFilter extends OncePerRequestFilter {
         } catch (JwtException | IllegalArgumentException e) {
             writeFailure(response, ErrorCode.AUTH_REQUIRED);
         }
+    }
+
+    private boolean isBearerAuthorization(String authorization) {
+        if (authorization == null) {
+            return false;
+        }
+        if (authorization.equals(BEARER_SCHEME)) {
+            return true;
+        }
+        return authorization.length() > BEARER_SCHEME.length()
+                && authorization.startsWith(BEARER_SCHEME)
+                && Character.isWhitespace(authorization.charAt(BEARER_SCHEME.length()));
+    }
+
+    private String extractBearerToken(String authorization) {
+        return authorization.substring(BEARER_SCHEME.length()).trim();
     }
 
     private void writeFailure(HttpServletResponse response, ErrorCode errorCode) throws IOException {

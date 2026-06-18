@@ -89,6 +89,7 @@ class BillingJwtAuthenticationFilterTest {
         assertThat(called).isFalse();
         assertThat(response.getStatus()).isEqualTo(ErrorCode.AUTH_REQUIRED.httpStatus().value());
         assertThat(response.getContentAsString()).contains("AUTH_REQUIRED");
+        verify(jwtTokenProvider, never()).parseClaims(org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
@@ -104,6 +105,60 @@ class BillingJwtAuthenticationFilterTest {
         assertThat(response.getStatus()).isEqualTo(ErrorCode.AUTH_REQUIRED.httpStatus().value());
         assertThat(response.getContentAsString()).contains("AUTH_REQUIRED");
         verify(jwtTokenProvider, never()).parseClaims(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void whitespaceOnlyBearerTokenReturnsAuthRequired() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/billing/charge-bills");
+        request.addHeader("Authorization", "Bearer    ");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean called = new AtomicBoolean(false);
+
+        filter.doFilter(request, response, (req, res) -> called.set(true));
+
+        assertThat(called).isFalse();
+        assertThat(response.getStatus()).isEqualTo(ErrorCode.AUTH_REQUIRED.httpStatus().value());
+        assertThat(response.getContentAsString()).contains("AUTH_REQUIRED");
+        verify(jwtTokenProvider, never()).parseClaims(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void nonBearerAuthorizationContinuesToSpringSecurityEntryPoint() throws Exception {
+        String[] authorizations = {
+                "Basic token",
+                "BearerToken token",
+                "bearer token"
+        };
+
+        for (String authorization : authorizations) {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/billing/charge-bills");
+            request.addHeader("Authorization", authorization);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            AtomicBoolean called = new AtomicBoolean(false);
+
+            filter.doFilter(request, response, (req, res) -> called.set(true));
+
+            assertThat(called).as(authorization).isTrue();
+            assertThat(response.getContentAsString()).as(authorization).isBlank();
+        }
+        verify(jwtTokenProvider, never()).parseClaims(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void bearerTokenWithExtraWhitespaceParsesTrimmedToken() throws Exception {
+        Claims claims = Jwts.claims().build();
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/billing/charge-bills");
+        request.addHeader("Authorization", "Bearer    access-token   ");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean called = new AtomicBoolean(false);
+
+        when(jwtTokenProvider.parseClaims("access-token")).thenReturn(claims);
+
+        filter.doFilter(request, response, (req, res) -> called.set(true));
+
+        assertThat(called).isTrue();
+        assertThat(response.getStatus()).isEqualTo(200);
+        verify(jwtTokenProvider).parseClaims("access-token");
     }
 
     @Test

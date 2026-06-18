@@ -31,3 +31,14 @@
 任务：修复 billing-service 公共收费账单列表、详情和支付入口的认证与患者本人边界；预期新增 billing JWT 认证过滤器、认证 token 与 JSON entry point，修改 `BillingSecurityConfig`、`BillingController` 和 `BillingApplicationService` 中账单列表/详情/支付的调用契约，并补充安全与应用服务测试。退款审批、发票和日结的收费员/管理员角色授权留给后续任务拆分。
 选择理由：R1/R2 审查均指出 billing 公共 REST 接口未鉴权且按客户端 `patientId` 决定数据范围，属于资金和患者费用事实源的严重越权面。网关患者入口和 api-gateway 验证性已修复后，应优先把收费账单最核心的患者可见与支付路径改为服务端 JWT 事实驱动，为后续退款、发票、日结和主链路支付事件整改建立安全前置条件。
 上下文：`backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/config/BillingSecurityConfig.java` 当前对 `/api/billing/**` 使用 `.anyRequest().permitAll()`，只注册 `CurrentUserHolderCleanupFilter`；`BillingController.list(@RequestParam Long patientId)` 信任请求参数，`get` 和 `pay` 不接收 `@CurrentUser`；`BillingApplicationService.listByPatient(Long)`、`get(Long)`、`pay(Long, PayChargeBillRequest)` 未校验账单 `patientId` 与当前 JWT 的 `patientId` 一致。其他服务已有可复用模式，例如 `RegistrationSecurityConfig`/`RegistrationJwtAuthenticationFilter` 和 `OutpatientSecurityConfig`/`OutpatientJwtAuthenticationFilter` 使用 `JwtTokenProvider` 解析 JWT、写入 `CurrentUserHolder` 与 Spring Security `Authentication`，缺失 token 由 Spring Security entry point 返回 `AUTH_REQUIRED`，非法或过期 token 由 filter 返回 `AUTH_REQUIRED`/`TOKEN_EXPIRED`。
+
+---
+
+## R4 FAILED 收费账单患者读写入口接入 JWT 与本人校验
+结果：v3 已实现 billing-service 公共账单患者入口 JWT 认证、JSON 认证失败响应、患者列表/详情/支付的当前患者绑定和账单归属校验，且大部分安全、控制器和应用服务测试通过。
+原因：Runner 执行 `cd /root/work/backend-services && mvn -pl billing-service test` 时，`BillingJwtAuthenticationFilterTest.bearerPrefixWithoutTokenReturnsAuthRequired` 失败。`Authorization` 精确等于 `Bearer` 时，当前 `BillingJwtAuthenticationFilter` 使用 `authorization.startsWith("Bearer ")` 判断 Bearer 头，导致该请求被当作缺失或非 Bearer 认证头继续进入后续 filter chain；设计和测试要求空 Bearer 直接返回 `AUTH_REQUIRED`、不调用后续链路且不解析 JWT。
+
+## R4 RETRY 修正 billing JWT 空 Bearer 头处理
+任务：修复 `BillingJwtAuthenticationFilter` 对 `Authorization: Bearer`、`Authorization: Bearer ` 和其他空 token Bearer 形式的识别，使其都直接返回 `AUTH_REQUIRED`，不继续 filter chain，不调用 `jwtTokenProvider.parseClaims(...)`；保持缺失 Authorization 或非 Bearer 认证头继续交给 Spring Security entry point 的行为不变。预期修改 `backend-services/billing-service/src/main/java/com/neusoft/cloudclinic/billing/security/BillingJwtAuthenticationFilter.java`，必要时调整或补充 `backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/security/BillingJwtAuthenticationFilterTest.java`，并复跑 `cd /root/work/backend-services && mvn -pl billing-service test`。
+选择理由：这是 v3 唯一阻断正式验证的失败点，且属于 billing 公共 API 认证失败语义的边界缺陷。先修复该精确失败，可以让收费账单患者读写入口接入 JWT 与本人校验这一安全前置任务完成，再继续拆分退款、发票、日结等收费员/管理员授权整改。
+上下文：`BillingJwtAuthenticationFilter` 当前定义 `BEARER_PREFIX = "Bearer "` 并以 `authorization == null || !authorization.startsWith(BEARER_PREFIX)` 作为继续链路条件；因此 `Authorization: Bearer` 不进入空 token 分支。`BillingJwtAuthenticationFilterTest` 已覆盖 `blankBearerReturnsAuthRequired` 和 `bearerPrefixWithoutTokenReturnsAuthRequired`；失败断言显示后续链路被调用。设计文件 `detail_v3.md` 明确要求 `Authorization: Bearer` 或 trim 后 token 为空时直接返回 `ErrorCode.AUTH_REQUIRED`。
