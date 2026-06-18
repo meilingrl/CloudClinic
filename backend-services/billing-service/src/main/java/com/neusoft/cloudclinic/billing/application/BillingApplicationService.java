@@ -146,6 +146,15 @@ public class BillingApplicationService {
         return currentUser.getPatientId();
     }
 
+    private String requireBillingOperator(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getAccountId() == null
+                || (!"CASHIER".equals(currentUser.getActiveRole())
+                && !"ADMIN".equals(currentUser.getActiveRole()))) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return String.valueOf(currentUser.getAccountId());
+    }
+
     private void requirePatientOwnership(ChargeBill bill, Long currentPatientId) {
         if (!currentPatientId.equals(bill.getPatientId())) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -181,18 +190,33 @@ public class BillingApplicationService {
 
     @Transactional
     public RefundResponse approveRefund(Long refundId, ApproveRefundRequest request) {
+        String operatorId = request == null ? null : request.operatorId();
+        return approveRefundWithOperator(refundId, request, operatorId, true);
+    }
+
+    @Transactional
+    public RefundResponse approveRefundForOperator(CurrentUserInfo currentUser, Long refundId,
+            ApproveRefundRequest request) {
+        String operatorId = requireBillingOperator(currentUser);
+        return approveRefundWithOperator(refundId, request, operatorId, false);
+    }
+
+    private RefundResponse approveRefundWithOperator(Long refundId, ApproveRefundRequest request, String operatorId,
+            boolean preserveExistingOperatorWhenMissing) {
         RefundRecord refund = requireRefund(refundId);
         requireRefundPending(refund);
         ChargeBill bill = requireBill(refund.getChargeBillId());
         if (request != null && Boolean.TRUE.equals(request.simulateFailure())) {
             refund.setStatus(RefundStatus.FAILED);
             refund.setProcessedAt(LocalDateTime.now());
-            refund.setOperatorId(request.operatorId());
+            refund.setOperatorId(operatorId);
             return toRefundResponse(refund);
         }
         refund.setStatus(RefundStatus.SUCCEEDED);
         refund.setProcessedAt(LocalDateTime.now());
-        refund.setOperatorId(request == null ? refund.getOperatorId() : request.operatorId());
+        if (!preserveExistingOperatorWhenMissing || operatorId != null) {
+            refund.setOperatorId(operatorId);
+        }
         bill.setRefundedAmount(bill.getRefundedAmount().add(refund.getAmount()));
         bill.setStatus(bill.getRefundedAmount().compareTo(bill.getPaidAmount()) >= 0
                 ? ChargeBillStatus.REFUNDED : ChargeBillStatus.PAID);
@@ -202,12 +226,23 @@ public class BillingApplicationService {
 
     @Transactional
     public RefundResponse rejectRefund(Long refundId, RejectRefundRequest request) {
+        return rejectRefundWithOperator(refundId, request, request.operatorId());
+    }
+
+    @Transactional
+    public RefundResponse rejectRefundForOperator(CurrentUserInfo currentUser, Long refundId,
+            RejectRefundRequest request) {
+        String operatorId = requireBillingOperator(currentUser);
+        return rejectRefundWithOperator(refundId, request, operatorId);
+    }
+
+    private RefundResponse rejectRefundWithOperator(Long refundId, RejectRefundRequest request, String operatorId) {
         RefundRecord refund = requireRefund(refundId);
         requireRefundPending(refund);
         ChargeBill bill = requireBill(refund.getChargeBillId());
         refund.setStatus(RefundStatus.REJECTED);
         refund.setRejectReason(request.rejectReason());
-        refund.setOperatorId(request.operatorId());
+        refund.setOperatorId(operatorId);
         refund.setProcessedAt(LocalDateTime.now());
         bill.setStatus(ChargeBillStatus.PAID);
         publishRefund("RefundRejectedEvent", "billing.refund.rejected.v1", refund, bill);
@@ -216,6 +251,18 @@ public class BillingApplicationService {
 
     @Transactional
     public RefundResponse closeFailedRefund(Long refundId, CloseRefundRequest request) {
+        return closeFailedRefundWithOperator(refundId, request, request.operatorId());
+    }
+
+    @Transactional
+    public RefundResponse closeFailedRefundForOperator(CurrentUserInfo currentUser, Long refundId,
+            CloseRefundRequest request) {
+        String operatorId = requireBillingOperator(currentUser);
+        return closeFailedRefundWithOperator(refundId, request, operatorId);
+    }
+
+    private RefundResponse closeFailedRefundWithOperator(Long refundId, CloseRefundRequest request,
+            String operatorId) {
         RefundRecord refund = requireRefund(refundId);
         if (refund.getStatus() != RefundStatus.FAILED) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT, "only failed refunds can be manually closed");
@@ -223,7 +270,7 @@ public class BillingApplicationService {
         ChargeBill bill = requireBill(refund.getChargeBillId());
         refund.setStatus(RefundStatus.MANUAL_CLOSED);
         refund.setManualCloseReason(request.reason());
-        refund.setOperatorId(request.operatorId());
+        refund.setOperatorId(operatorId);
         refund.setAllowArchive(Boolean.TRUE.equals(request.allowArchive()));
         refund.setClosedAt(LocalDateTime.now());
         bill.setStatus(ChargeBillStatus.PAID);

@@ -341,6 +341,218 @@ class BillingApplicationServiceTest {
     }
 
     @Test
+    void approveRefundForOperatorAllowsCashierUsesCurrentAccountIdAndPublishesEvent() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        RefundRecord refund = refund(201L, 99L, RefundStatus.APPLIED, "5.00");
+        when(refundRecordRepository.findById(201L)).thenReturn(Optional.of(refund));
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        var response = service.approveRefundForOperator(billingOperator("CASHIER", 1001L), 201L,
+                new ApproveRefundRequest("client", "ok", false));
+
+        assertThat(response.status()).isEqualTo(RefundStatus.SUCCEEDED);
+        assertThat(refund.getOperatorId()).isEqualTo("1001");
+        assertThat(bill.getRefundedAmount()).isEqualByComparingTo("5.00");
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.PAID);
+        verify(outboxEventPublisher).publish(eq("RefundSucceededEvent"), eq("RefundRecord"), eq(201L),
+                eq(0L), eq("billing.refund.succeeded.v1"), eq("REGISTRATION"), any());
+    }
+
+    @Test
+    void approveRefundForOperatorAllowsAdminAndUsesCurrentAccountId() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        RefundRecord refund = refund(201L, 99L, RefundStatus.PROCESSING, "20.00");
+        when(refundRecordRepository.findById(201L)).thenReturn(Optional.of(refund));
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        service.approveRefundForOperator(billingOperator("ADMIN", 1002L), 201L,
+                new ApproveRefundRequest("client", "ok", false));
+
+        assertThat(refund.getStatus()).isEqualTo(RefundStatus.SUCCEEDED);
+        assertThat(refund.getOperatorId()).isEqualTo("1002");
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.REFUNDED);
+    }
+
+    @Test
+    void approveRefundForOperatorSimulateFailureUsesCurrentAccountIdWithoutOutbox() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        RefundRecord refund = refund(201L, 99L, RefundStatus.APPLIED, "5.00");
+        when(refundRecordRepository.findById(201L)).thenReturn(Optional.of(refund));
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        var response = service.approveRefundForOperator(billingOperator("CASHIER", 1001L), 201L,
+                new ApproveRefundRequest("client", "fail", true));
+
+        assertThat(response.status()).isEqualTo(RefundStatus.FAILED);
+        assertThat(refund.getOperatorId()).isEqualTo("1001");
+        assertThat(refund.getProcessedAt()).isNotNull();
+        assertThat(bill.getRefundedAmount()).isEqualByComparingTo(BigDecimal.ZERO);
+        verify(outboxEventPublisher, never()).publish(eq("RefundSucceededEvent"), any(), any(), any(), any(),
+                any(), any());
+    }
+
+    @Test
+    void rejectRefundForOperatorUsesCurrentAccountIdAndPublishesEvent() {
+        ChargeBill bill = paidBill();
+        bill.setStatus(ChargeBillStatus.REFUNDING);
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        RefundRecord refund = refund(202L, 99L, RefundStatus.APPLIED, "5.00");
+        when(refundRecordRepository.findById(202L)).thenReturn(Optional.of(refund));
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        var response = service.rejectRefundForOperator(billingOperator("CASHIER", 1001L), 202L,
+                new RejectRefundRequest("资料不符", "client"));
+
+        assertThat(response.status()).isEqualTo(RefundStatus.REJECTED);
+        assertThat(refund.getRejectReason()).isEqualTo("资料不符");
+        assertThat(refund.getOperatorId()).isEqualTo("1001");
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.PAID);
+        verify(outboxEventPublisher).publish(eq("RefundRejectedEvent"), eq("RefundRecord"), eq(202L),
+                eq(0L), eq("billing.refund.rejected.v1"), eq("REGISTRATION"), any());
+    }
+
+    @Test
+    void closeFailedRefundForOperatorUsesCurrentAccountIdAndPublishesEvent() {
+        ChargeBill bill = paidBill();
+        bill.setStatus(ChargeBillStatus.REFUNDING);
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        RefundRecord refund = refund(203L, 99L, RefundStatus.FAILED, "5.00");
+        when(refundRecordRepository.findById(203L)).thenReturn(Optional.of(refund));
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        var response = service.closeFailedRefundForOperator(billingOperator("ADMIN", 1002L), 203L,
+                new CloseRefundRequest("线下处理", "client", true));
+
+        assertThat(response.status()).isEqualTo(RefundStatus.MANUAL_CLOSED);
+        assertThat(refund.getManualCloseReason()).isEqualTo("线下处理");
+        assertThat(refund.getAllowArchive()).isTrue();
+        assertThat(refund.getOperatorId()).isEqualTo("1002");
+        assertThat(bill.getStatus()).isEqualTo(ChargeBillStatus.PAID);
+        verify(outboxEventPublisher).publish(eq("RefundManuallyClosedEvent"), eq("RefundRecord"), eq(203L),
+                eq(0L), eq("billing.refund.manually-closed.v1"), eq("REGISTRATION"), any());
+    }
+
+    @Test
+    void approveRefundForOperatorRejectsNullCurrentUserBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.approveRefundForOperator(null, 201L,
+                new ApproveRefundRequest("client", "ok", false)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(refundRecordRepository, never()).findById(any());
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void approveRefundForOperatorRejectsNonBillingRoleBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.approveRefundForOperator(userWithRole("PATIENT", 1001L), 201L,
+                new ApproveRefundRequest("client", "ok", false)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(refundRecordRepository, never()).findById(any());
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void approveRefundForOperatorRejectsWhenOnlyRolesContainBillingRoleBeforeRepositoryLookup() {
+        CurrentUserInfo user = new CurrentUserInfo(1001L, "PATIENT", Set.of("PATIENT", "CASHIER"), null,
+                10L, null, null, "default", 0L, 0L);
+
+        assertThatThrownBy(() -> service.approveRefundForOperator(user, 201L,
+                new ApproveRefundRequest("client", "ok", false)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(refundRecordRepository, never()).findById(any());
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void approveRefundForOperatorRejectsMissingAccountIdBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.approveRefundForOperator(billingOperator("CASHIER", null), 201L,
+                new ApproveRefundRequest("client", "ok", false)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(refundRecordRepository, never()).findById(any());
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void rejectRefundForOperatorRejectsUnauthorizedBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.rejectRefundForOperator(userWithRole("DOCTOR", 1001L), 202L,
+                new RejectRefundRequest("资料不符", "client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(refundRecordRepository, never()).findById(any());
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void closeFailedRefundForOperatorRejectsUnauthorizedBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.closeFailedRefundForOperator(billingOperator("CASHIER", null), 203L,
+                new CloseRefundRequest("线下处理", "client", true)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(refundRecordRepository, never()).findById(any());
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void approveRefundForOperatorKeepsExistingStateConflictRules() {
+        RefundRecord refund = refund(201L, 99L, RefundStatus.SUCCEEDED, "5.00");
+        when(refundRecordRepository.findById(201L)).thenReturn(Optional.of(refund));
+
+        assertThatThrownBy(() -> service.approveRefundForOperator(billingOperator("CASHIER", 1001L), 201L,
+                new ApproveRefundRequest("client", "ok", false)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void rejectRefundForOperatorKeepsExistingStateConflictRules() {
+        RefundRecord refund = refund(202L, 99L, RefundStatus.REJECTED, "5.00");
+        when(refundRecordRepository.findById(202L)).thenReturn(Optional.of(refund));
+
+        assertThatThrownBy(() -> service.rejectRefundForOperator(billingOperator("CASHIER", 1001L), 202L,
+                new RejectRefundRequest("资料不符", "client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void closeFailedRefundForOperatorKeepsExistingFailedOnlyRule() {
+        RefundRecord refund = refund(203L, 99L, RefundStatus.APPLIED, "5.00");
+        when(refundRecordRepository.findById(203L)).thenReturn(Optional.of(refund));
+
+        assertThatThrownBy(() -> service.closeFailedRefundForOperator(billingOperator("ADMIN", 1002L), 203L,
+                new CloseRefundRequest("线下处理", "client", true)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
     void applyRefundForCurrentPatientCreatesRefundForOwnBillAndPublishesEvent() {
         ChargeBill bill = paidBill();
         ReflectionTestUtils.setField(bill, "id", 99L);
@@ -615,6 +827,16 @@ class BillingApplicationServiceTest {
 
     private CurrentUserInfo staffUserWithPatientId(String role, Long patientId) {
         return new CurrentUserInfo(2L, role, Set.of(role), patientId, 10L, null, null,
+                "default", 0L, 0L);
+    }
+
+    private CurrentUserInfo billingOperator(String role, Long accountId) {
+        return new CurrentUserInfo(accountId, role, Set.of(role), null, 10L, null, null,
+                "default", 0L, 0L);
+    }
+
+    private CurrentUserInfo userWithRole(String role, Long accountId) {
+        return new CurrentUserInfo(accountId, role, Set.of(role), null, 10L, null, null,
                 "default", 0L, 0L);
     }
 }

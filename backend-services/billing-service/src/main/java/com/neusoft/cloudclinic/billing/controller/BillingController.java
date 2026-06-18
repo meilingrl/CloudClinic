@@ -68,21 +68,21 @@ public class BillingController {
     }
 
     @PostMapping("/refunds/{refundId}/approve")
-    public Result<RefundResponse> approveRefund(@PathVariable Long refundId,
+    public Result<RefundResponse> approveRefund(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long refundId,
             @Valid @RequestBody(required = false) ApproveRefundRequest request) {
-        return Result.success(billingApplicationService.approveRefund(refundId, request));
+        return Result.success(billingApplicationService.approveRefundForOperator(currentUser, refundId, request));
     }
 
     @PostMapping("/refunds/{refundId}/reject")
-    public Result<RefundResponse> rejectRefund(@PathVariable Long refundId,
+    public Result<RefundResponse> rejectRefund(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long refundId,
             @Valid @RequestBody RejectRefundRequest request) {
-        return Result.success(billingApplicationService.rejectRefund(refundId, request));
+        return Result.success(billingApplicationService.rejectRefundForOperator(currentUser, refundId, request));
     }
 
     @PostMapping("/refunds/{refundId}/manual-close")
-    public Result<RefundResponse> closeRefund(@PathVariable Long refundId,
+    public Result<RefundResponse> closeRefund(@CurrentUser CurrentUserInfo currentUser, @PathVariable Long refundId,
             @Valid @RequestBody CloseRefundRequest request) {
-        return Result.success(billingApplicationService.closeFailedRefund(refundId, request));
+        return Result.success(billingApplicationService.closeFailedRefundForOperator(currentUser, refundId, request));
     }
 
     @PostMapping("/charge-bills/{chargeBillId}/invoices")

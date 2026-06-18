@@ -5,10 +5,13 @@ import com.neusoft.cloudclinic.billing.domain.BillingBusinessType;
 import com.neusoft.cloudclinic.billing.domain.ChargeBillStatus;
 import com.neusoft.cloudclinic.billing.domain.RefundStatus;
 import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
+import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.PaymentResponse;
 import com.neusoft.cloudclinic.billing.dto.RefundResponse;
+import com.neusoft.cloudclinic.billing.dto.RejectRefundRequest;
 import com.neusoft.cloudclinic.common.security.CurrentUser;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import jakarta.servlet.http.HttpServletRequest;
@@ -151,6 +154,65 @@ class BillingControllerTest {
         verify(billingApplicationService, never()).listRefunds(99L);
     }
 
+    @Test
+    void approveRefundBindsCurrentOperatorRefundIdAndBody() throws Exception {
+        when(billingApplicationService.approveRefundForOperator(eq(CurrentUserResolverConfig.CASHIER_USER), eq(201L),
+                any())).thenReturn(refundWithStatus(201L, RefundStatus.SUCCEEDED));
+
+        mockMvc.perform(post("/api/billing/refunds/201/approve")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"operatorId\":\"client\",\"note\":\"同意\",\"simulateFailure\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(201));
+
+        verify(billingApplicationService).approveRefundForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                eq(201L), argThat((ApproveRefundRequest request) ->
+                        "client".equals(request.operatorId())
+                                && "同意".equals(request.note())
+                                && Boolean.FALSE.equals(request.simulateFailure())));
+        verify(billingApplicationService, never()).approveRefund(eq(201L), any());
+    }
+
+    @Test
+    void rejectRefundBindsCurrentOperatorRefundIdAndBody() throws Exception {
+        when(billingApplicationService.rejectRefundForOperator(eq(CurrentUserResolverConfig.CASHIER_USER), eq(202L),
+                any())).thenReturn(refundWithStatus(202L, RefundStatus.REJECTED));
+
+        mockMvc.perform(post("/api/billing/refunds/202/reject")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rejectReason\":\"资料不符\",\"operatorId\":\"client\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(202));
+
+        verify(billingApplicationService).rejectRefundForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                eq(202L), argThat((RejectRefundRequest request) ->
+                        "资料不符".equals(request.rejectReason())
+                                && "client".equals(request.operatorId())));
+        verify(billingApplicationService, never()).rejectRefund(eq(202L), any());
+    }
+
+    @Test
+    void closeRefundBindsCurrentOperatorRefundIdAndBody() throws Exception {
+        when(billingApplicationService.closeFailedRefundForOperator(eq(CurrentUserResolverConfig.ADMIN_USER), eq(203L),
+                any())).thenReturn(refundWithStatus(203L, RefundStatus.MANUAL_CLOSED));
+
+        mockMvc.perform(post("/api/billing/refunds/203/manual-close")
+                        .header("Authorization", CurrentUserResolverConfig.ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"线下处理\",\"operatorId\":\"client\",\"allowArchive\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(203));
+
+        verify(billingApplicationService).closeFailedRefundForOperator(eq(CurrentUserResolverConfig.ADMIN_USER),
+                eq(203L), argThat((CloseRefundRequest request) ->
+                        "线下处理".equals(request.reason())
+                                && "client".equals(request.operatorId())
+                                && Boolean.TRUE.equals(request.allowArchive())));
+        verify(billingApplicationService, never()).closeFailedRefund(eq(203L), any());
+    }
+
     private ChargeBillResponse chargeBill() {
         return new ChargeBillResponse(99L, "BILL99", BillingBusinessType.REGISTRATION, 10L, 7L,
                 new BigDecimal("20.00"), BigDecimal.ZERO, ChargeBillStatus.UNPAID, null, 0L);
@@ -162,11 +224,23 @@ class BillingControllerTest {
                 null, null, 0L);
     }
 
+    private RefundResponse refundWithStatus(Long id, RefundStatus status) {
+        return new RefundResponse(id, "RF" + id, 99L, 100L, BillingBusinessType.REGISTRATION, 10L, 7L,
+                new BigDecimal("5.00"), status, "退费", null, null, null, LocalDateTime.now(),
+                null, null, 0L);
+    }
+
     @TestConfiguration
     static class CurrentUserResolverConfig implements WebMvcConfigurer {
         static final String USER_TOKEN = "Bearer user-token";
+        static final String CASHIER_TOKEN = "Bearer cashier-token";
+        static final String ADMIN_TOKEN = "Bearer admin-token";
         static final CurrentUserInfo TEST_USER = new CurrentUserInfo(
                 1L, "PATIENT", Set.of("PATIENT"), 7L, null, null, null, "default", 0L, 0L);
+        static final CurrentUserInfo CASHIER_USER = new CurrentUserInfo(
+                1001L, "CASHIER", Set.of("CASHIER"), null, 11L, null, null, "default", 0L, 0L);
+        static final CurrentUserInfo ADMIN_USER = new CurrentUserInfo(
+                1002L, "ADMIN", Set.of("ADMIN"), null, 12L, null, null, "default", 0L, 0L);
 
         @Override
         public void addArgumentResolvers(List<HandlerMethodArgumentResolver> resolvers) {
@@ -181,7 +255,20 @@ class BillingControllerTest {
                 public Object resolveArgument(MethodParameter parameter, ModelAndViewContainer mavContainer,
                         NativeWebRequest webRequest, WebDataBinderFactory binderFactory) {
                     HttpServletRequest request = webRequest.getNativeRequest(HttpServletRequest.class);
-                    return request != null && USER_TOKEN.equals(request.getHeader("Authorization")) ? TEST_USER : null;
+                    if (request == null) {
+                        return null;
+                    }
+                    String authorization = request.getHeader("Authorization");
+                    if (USER_TOKEN.equals(authorization)) {
+                        return TEST_USER;
+                    }
+                    if (CASHIER_TOKEN.equals(authorization)) {
+                        return CASHIER_USER;
+                    }
+                    if (ADMIN_TOKEN.equals(authorization)) {
+                        return ADMIN_USER;
+                    }
+                    return null;
                 }
             });
         }
