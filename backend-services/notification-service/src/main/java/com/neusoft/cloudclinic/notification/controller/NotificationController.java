@@ -1,6 +1,8 @@
 package com.neusoft.cloudclinic.notification.controller;
 
 import com.neusoft.cloudclinic.common.api.Result;
+import com.neusoft.cloudclinic.common.security.CurrentUser;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.notification.application.NotificationApplicationService;
 import com.neusoft.cloudclinic.notification.dto.CursorPullResponse;
 import com.neusoft.cloudclinic.notification.dto.MarkReadRequest;
@@ -25,21 +27,22 @@ public class NotificationController {
     }
 
     @GetMapping
-    public Result<List<NotificationResponse>> latest(@RequestParam Long accountId,
+    public Result<List<NotificationResponse>> latest(@CurrentUser CurrentUserInfo currentUser,
             @RequestParam(defaultValue = "20") int size) {
-        return Result.success(notificationApplicationService.latest(accountId, size));
+        return Result.success(notificationApplicationService.latestForCurrentAccount(currentUser, size));
     }
 
     @GetMapping("/pull")
-    public Result<CursorPullResponse> pull(@RequestParam Long accountId,
+    public Result<CursorPullResponse> pull(@CurrentUser CurrentUserInfo currentUser,
             @RequestParam(defaultValue = "0") Long afterCursor,
             @RequestParam(defaultValue = "50") int size) {
-        return Result.success(notificationApplicationService.pull(accountId, afterCursor, size));
+        return Result.success(notificationApplicationService.pullForCurrentAccount(currentUser, afterCursor, size));
     }
 
     @PatchMapping("/read")
-    public Result<List<NotificationResponse>> markRead(@RequestParam Long accountId,
+    public Result<List<NotificationResponse>> markRead(@CurrentUser CurrentUserInfo currentUser,
             @Valid @RequestBody MarkReadRequest request) {
-        return Result.success(notificationApplicationService.markRead(accountId, request.notificationIds()));
+        return Result.success(notificationApplicationService.markReadForCurrentAccount(currentUser,
+                request.notificationIds()));
     }
 }

@@ -98,3 +98,9 @@
 ## R10 PASSED 收费日结口径增强、差异调整和导出审计
 结果：v9 已增强 billing-service 日结事实口径：发票记录新增 `invoiceAmount` 并在开票时固化账单金额；日结生成按真实 `payment_record`、`refund_record` 和 `invoice_record` 统计支付成功金额/笔数、退款成功金额/笔数、人工关闭退款金额/笔数、发票金额/数量；新增日结差异调整确认和日结导出接口，均绑定当前 `CASHIER`/`ADMIN` JWT 账号，持久化调整金额、调整原因、调整确认人、导出人、导出格式和导出次数；新增 `SettlementAdjustmentConfirmedEvent` 与 `SettlementExportedEvent`，并扩展日结事件 payload 覆盖新增资金和审计字段。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl billing-service -am test` 通过 billing 及依赖模块测试，billing-service 115 个用例失败 0 个；随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。`BillingInvoiceAuditingIntegrationTest` 使用 H2 + Flyway 真实迁移和真实 JPA repository 验证 v1.3.0 schema、发票金额、人工关闭退款口径、差异调整确认、日结确认和导出审计持久化。
+
+---
+
+## R11 PASSED 通知外部 REST 接入 JWT 与当前账号归属
+结果：v10 已将 notification-service 外部 `/api/notifications`、`/api/notifications/pull` 和 `/api/notifications/read` 从匿名/参数驱动改为用户 JWT 认证访问，新增 notification JWT filter、认证 token 和 JSON entry point；补拉、最新列表和已读操作均通过 `@CurrentUser CurrentUserInfo` 绑定当前账号，客户端传入的 `accountId` 不再作为通知归属事实。内部 `/api/internal/notifications/**`、文档、health 和 `/ws/notifications` 保持放行到既有 service token 或 WebSocket 握手认证边界。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl notification-service -am test` 通过 notification-service 26 个用例，失败 0 个；随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。新增 Controller、SecurityConfig、JWT filter 和应用服务测试覆盖缺 token、空 Bearer、非法/过期 token、当前账号绑定、客户端 `accountId` 忽略、已读越权保护和公开内部/WebSocket 边界。

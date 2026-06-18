@@ -17,6 +17,7 @@ import com.neusoft.cloudclinic.notification.repository.NotificationCursorReposit
 import com.neusoft.cloudclinic.notification.repository.NotificationDeliveryRepository;
 import com.neusoft.cloudclinic.notification.repository.NotificationRecordRepository;
 import com.neusoft.cloudclinic.notification.ws.NotificationSessionRegistry;
+import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -58,6 +59,11 @@ public class NotificationApplicationService {
     }
 
     @Transactional(readOnly = true)
+    public CursorPullResponse pullForCurrentAccount(CurrentUserInfo currentUser, Long afterCursor, int size) {
+        return pull(requireAccountId(currentUser), afterCursor, size);
+    }
+
+    @Transactional(readOnly = true)
     public CursorPullResponse pull(Long accountId, Long afterCursor, int size) {
         int boundedSize = Math.max(1, Math.min(size, MAX_PULL_SIZE));
         List<NotificationRecord> records = recordRepository.findByRecipientAccountIdAndIdGreaterThanOrderByIdAsc(
@@ -69,10 +75,21 @@ public class NotificationApplicationService {
     }
 
     @Transactional(readOnly = true)
+    public List<NotificationResponse> latestForCurrentAccount(CurrentUserInfo currentUser, int size) {
+        return latest(requireAccountId(currentUser), size);
+    }
+
+    @Transactional(readOnly = true)
     public List<NotificationResponse> latest(Long accountId, int size) {
         int boundedSize = Math.max(1, Math.min(size, MAX_PULL_SIZE));
         return recordRepository.findByRecipientAccountIdOrderByIdDesc(accountId, PageRequest.of(0, boundedSize))
                 .stream().map(this::toResponse).toList();
+    }
+
+    @Transactional
+    public List<NotificationResponse> markReadForCurrentAccount(CurrentUserInfo currentUser,
+            List<Long> notificationIds) {
+        return markRead(requireAccountId(currentUser), notificationIds);
     }
 
     @Transactional
@@ -96,6 +113,13 @@ public class NotificationApplicationService {
             upsertCursor(accountId, maxSeen);
         }
         return responses;
+    }
+
+    private Long requireAccountId(CurrentUserInfo currentUser) {
+        if (currentUser == null || currentUser.getAccountId() == null) {
+            throw new BusinessException(ErrorCode.AUTH_REQUIRED);
+        }
+        return currentUser.getAccountId();
     }
 
     private NotificationPublishResult createAndPush(NotificationRequestedEventRequest request,
