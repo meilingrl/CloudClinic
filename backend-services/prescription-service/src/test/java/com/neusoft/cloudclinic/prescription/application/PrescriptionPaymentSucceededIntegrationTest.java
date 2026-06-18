@@ -10,8 +10,10 @@ import com.neusoft.cloudclinic.prescription.PrescriptionServiceApplication;
 import com.neusoft.cloudclinic.prescription.domain.Prescription;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionItem;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentStatus;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionRefundStatus;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionStatus;
 import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.prescription.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionItemRepository;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionPaymentReadModelRepository;
 import com.neusoft.cloudclinic.prescription.repository.PrescriptionRepository;
@@ -53,6 +55,36 @@ class PrescriptionPaymentSucceededIntegrationTest {
         paymentReadModelRepository.deleteAll();
         itemRepository.deleteAll();
         prescriptionRepository.deleteAll();
+    }
+
+    @Test
+    void refundSucceededUpdatesPaymentReadModelInboxAndPublishesPrescriptionRefundEvent() {
+        Prescription prescription = prescription();
+        item(prescription.getId());
+        service.applyPaymentSucceeded(new ApplyPaymentSucceededEventRequest("payment-event-rx-refund",
+                81021L, 71021L, "PRESCRIPTION", prescription.getId(), 1001L, new BigDecimal("28.00"),
+                LocalDateTime.of(2026, 6, 18, 10, 17, 30), "trace-rx"));
+        outboxEventRepository.deleteAll();
+
+        service.applyRefundTerminal(new ApplyRefundTerminalEventRequest(
+                "refund-event-rx", "RefundSucceededEvent", 91021L, 71021L, 81021L,
+                "PRESCRIPTION", prescription.getId(), 1001L, new BigDecimal("28.00"), "SUCCEEDED",
+                "billing-service", "refund-event-rx", "trace-refund-rx"));
+        service.applyRefundTerminal(new ApplyRefundTerminalEventRequest(
+                "refund-event-rx", "RefundSucceededEvent", 91021L, 71021L, 81021L,
+                "PRESCRIPTION", prescription.getId(), 1001L, new BigDecimal("28.00"), "SUCCEEDED",
+                "billing-service", "refund-event-rx", "trace-refund-rx"));
+
+        assertThat(paymentReadModelRepository.findByPrescriptionId(prescription.getId())).isPresent()
+                .get().satisfies(payment -> {
+                    assertThat(payment.getRefundRecordId()).isEqualTo(91021L);
+                    assertThat(payment.getRefundStatus()).isEqualTo(PrescriptionRefundStatus.REFUNDED);
+                    assertThat(payment.getRefundedAmount()).isEqualByComparingTo("28.00");
+                });
+        assertThat(inboxEventRepository.findByEventId("refund-event-rx")).isPresent();
+        assertThat(outboxEventRepository.findAll())
+                .extracting(OutboxEvent::getEventType)
+                .containsExactly("PrescriptionRefundCompletedEvent");
     }
 
     @Test

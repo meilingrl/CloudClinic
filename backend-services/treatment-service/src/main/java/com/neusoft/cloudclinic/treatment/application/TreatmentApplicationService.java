@@ -13,6 +13,7 @@ import com.neusoft.cloudclinic.treatment.domain.TreatmentTask;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskStatus;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskType;
 import com.neusoft.cloudclinic.treatment.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.treatment.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.treatment.dto.CompleteTaskRequest;
 import com.neusoft.cloudclinic.treatment.dto.CorrectTreatmentExecutionRecordRequest;
 import com.neusoft.cloudclinic.treatment.dto.CreateTreatmentExecutionRecordRequest;
@@ -60,6 +61,36 @@ public class TreatmentApplicationService {
                 .or(() -> taskRepository.findByChargeBillId(request.chargeBillId()))
                 .map(this::toTaskResponse)
                 .orElseGet(() -> createTask(request, taskType));
+    }
+
+    @Transactional
+    public TreatmentTaskResponse applyRefundTerminal(ApplyRefundTerminalEventRequest request) {
+        parseSupportedType(request.businessType());
+        if (isDuplicateEvent(request.eventId())) {
+            return refundTargetTask(request).map(this::toTaskResponse)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        }
+        recordInboxIfNew(request.eventId(), request.businessId(), request.traceId(),
+                request.eventType(), "treatment.apply-refund-terminal");
+        TreatmentTask task = refundTargetTask(request)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (!task.getPatientId().equals(request.patientId())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "refund event patient mismatch");
+        }
+        if ("RefundSucceededEvent".equals(request.eventType())) {
+            if (task.getStatus() != TreatmentTaskStatus.COMPLETED
+                    && task.getStatus() != TreatmentTaskStatus.MANUAL_CLOSED) {
+                task.setStatus(TreatmentTaskStatus.CANCELLED);
+            }
+            publishRefundCompleted(task, request);
+            return toTaskResponse(task);
+        }
+        if ("RefundManuallyClosedEvent".equals(request.eventType())) {
+            task.setStatus(TreatmentTaskStatus.MANUAL_CLOSED);
+            publishRefundManualClosed(task, request);
+            return toTaskResponse(task);
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported refund terminal event");
     }
 
     @Transactional(readOnly = true)
@@ -230,13 +261,19 @@ public class TreatmentApplicationService {
     }
 
     private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+        recordInboxIfNew(eventId, aggregateId, traceId,
+                "PaymentSucceededEvent", "treatment.apply-payment-succeeded");
+    }
+
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
+            String eventType, String handlerName) {
         if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
         inbox.setEventId(eventId);
-        inbox.setEventType("PaymentSucceededEvent");
-        inbox.setHandlerName("treatment.apply-payment-succeeded");
+        inbox.setEventType(eventType);
+        inbox.setHandlerName(handlerName);
         inbox.setSourceService("billing-service");
         inbox.setAggregateId(String.valueOf(aggregateId));
         inbox.setAggregateVersion(1);
@@ -246,6 +283,17 @@ public class TreatmentApplicationService {
         inbox.setTraceId(traceId);
         inbox.setManualSkip(false);
         inboxEventRepository.save(inbox);
+    }
+
+    private boolean isDuplicateEvent(String eventId) {
+        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
+    }
+
+    private java.util.Optional<TreatmentTask> refundTargetTask(ApplyRefundTerminalEventRequest request) {
+        return taskRepository.findByChargeBillId(request.chargeBillId())
+                .or(() -> request.paymentRecordId() == null
+                        ? java.util.Optional.empty()
+                        : taskRepository.findByPaymentRecordId(request.paymentRecordId()));
     }
 
     private TreatmentTaskType parseSupportedType(String businessType) {
@@ -304,6 +352,26 @@ public class TreatmentApplicationService {
         payload.put("sourceEventId", request.eventId());
         outboxEventPublisher.publish("TreatmentTaskCreatedEvent", "TreatmentTask", task.getId(),
                 task.getVersion(), "treatment.task.created.v1", payload);
+    }
+
+    private void publishRefundCompleted(TreatmentTask task, ApplyRefundTerminalEventRequest request) {
+        Map<String, Object> payload = taskPayload(task);
+        payload.put("refundId", request.refundId());
+        payload.put("refundStatus", request.status());
+        payload.put("refundAmount", request.amount());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("TreatmentRefundCompletedEvent", "TreatmentTask", task.getId(),
+                task.getVersion(), "treatment.refund.completed.v1", payload);
+    }
+
+    private void publishRefundManualClosed(TreatmentTask task, ApplyRefundTerminalEventRequest request) {
+        Map<String, Object> payload = taskPayload(task);
+        payload.put("refundId", request.refundId());
+        payload.put("refundStatus", request.status());
+        payload.put("refundAmount", request.amount());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("TreatmentRefundManualClosedEvent", "TreatmentTask", task.getId(),
+                task.getVersion(), "treatment.refund.manual-closed.v1", payload);
     }
 
     private Map<String, Object> taskPayload(TreatmentTask task) {

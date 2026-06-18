@@ -9,6 +9,7 @@ import com.neusoft.cloudclinic.common.repository.OutboxEventRepository;
 import com.neusoft.cloudclinic.medicaltech.MedicalTechServiceApplication;
 import com.neusoft.cloudclinic.medicaltech.domain.MedicalTechTaskType;
 import com.neusoft.cloudclinic.medicaltech.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.medicaltech.repository.MedicalTechTaskRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -42,6 +43,28 @@ class MedicalTechPaymentSucceededIntegrationTest {
         outboxEventRepository.deleteAll();
         inboxEventRepository.deleteAll();
         taskRepository.deleteAll();
+    }
+
+    @Test
+    void refundSucceededCancelsOpenTaskWritesInboxAndPublishesRefundEvent() {
+        var created = service.applyPaymentSucceeded(request("payment-event-mt-refund"));
+        outboxEventRepository.deleteAll();
+
+        var refunded = service.applyRefundTerminal(new ApplyRefundTerminalEventRequest(
+                "refund-event-mt", "RefundSucceededEvent", 91001L, 71001L, 81001L,
+                "EXAMINATION", 90001L, 1001L, new BigDecimal("68.00"), "SUCCEEDED",
+                "billing-service", "refund-event-mt", "trace-refund-mt"));
+        var duplicate = service.applyRefundTerminal(new ApplyRefundTerminalEventRequest(
+                "refund-event-mt", "RefundSucceededEvent", 91001L, 71001L, 81001L,
+                "EXAMINATION", 90001L, 1001L, new BigDecimal("68.00"), "SUCCEEDED",
+                "billing-service", "refund-event-mt", "trace-refund-mt"));
+
+        assertThat(duplicate.id()).isEqualTo(refunded.id()).isEqualTo(created.id());
+        assertThat(taskRepository.findById(created.id()).orElseThrow().getStatus().name()).isEqualTo("CANCELLED");
+        assertThat(inboxEventRepository.findByEventId("refund-event-mt")).isPresent();
+        assertThat(outboxEventRepository.findAll())
+                .extracting(OutboxEvent::getEventType)
+                .containsExactly("MedicalTechRefundCompletedEvent");
     }
 
     @Test

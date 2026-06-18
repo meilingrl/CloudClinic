@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.medicaltech.controller;
 import com.neusoft.cloudclinic.common.api.Result;
 import com.neusoft.cloudclinic.medicaltech.application.MedicalTechApplicationService;
 import com.neusoft.cloudclinic.medicaltech.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.MedicalTechTaskResponse;
 import com.neusoft.cloudclinic.medicaltech.security.ServiceTokenGuard;
 import jakarta.validation.Valid;
@@ -30,5 +31,12 @@ public class InternalMedicalTechController {
             @Valid @RequestBody ApplyPaymentSucceededEventRequest request) {
         serviceTokenGuard.requireScope(authorization, "medical-tech.task.apply-payment-succeeded");
         return Result.success(medicalTechApplicationService.applyPaymentSucceeded(request));
+    }
+
+    @PostMapping("/refund-terminal-events")
+    public Result<MedicalTechTaskResponse> applyRefundTerminal(@RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody ApplyRefundTerminalEventRequest request) {
+        serviceTokenGuard.requireScope(authorization, "medical-tech.refund.apply-terminal");
+        return Result.success(medicalTechApplicationService.applyRefundTerminal(request));
     }
 }

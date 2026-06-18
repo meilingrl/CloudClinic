@@ -19,11 +19,14 @@ import com.neusoft.cloudclinic.pharmacy.domain.DispenseStatus;
 import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnRecord;
 import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnStatus;
 import com.neusoft.cloudclinic.pharmacy.dto.ApplyPrescriptionPaidEventRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.ApplyRefundTerminalEventRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.BillingRefundResponse;
 import com.neusoft.cloudclinic.pharmacy.dto.CompleteDispenseRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.CompletePharmacyReturnRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.DispenseItemRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.PrepareDispenseRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.RequestPharmacyReturnRequest;
+import com.neusoft.cloudclinic.pharmacy.infrastructure.billing.BillingServiceClient;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseItemRepository;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseOrderRepository;
 import com.neusoft.cloudclinic.pharmacy.repository.PharmacyReturnRecordRepository;
@@ -42,8 +45,10 @@ class PharmacyApplicationServiceTest {
     private final PharmacyReturnRecordRepository returnRecordRepository = mock(PharmacyReturnRecordRepository.class);
     private final InboxEventRepository inboxEventRepository = mock(InboxEventRepository.class);
     private final PharmacyOutboxEventPublisher outboxEventPublisher = mock(PharmacyOutboxEventPublisher.class);
+    private final BillingServiceClient billingServiceClient = mock(BillingServiceClient.class);
     private final PharmacyApplicationService service = new PharmacyApplicationService(
-            orderRepository, itemRepository, returnRecordRepository, inboxEventRepository, outboxEventPublisher);
+            orderRepository, itemRepository, returnRecordRepository, inboxEventRepository, outboxEventPublisher,
+            billingServiceClient);
 
     @Test
     void applyPrescriptionPaidCreatesWaitingOrderIdempotently() {
@@ -135,7 +140,7 @@ class PharmacyApplicationServiceTest {
     }
 
     @Test
-    void returnCanOnlyBeRequestedAfterDispenseAndCompletePublishesEvent() {
+    void returnRequestsBillingRefundAndCompletesFromRefundTerminalEvent() {
         DispenseOrder order = order(501L, DispenseStatus.DISPENSED);
         when(orderRepository.findById(501L)).thenReturn(Optional.of(order));
         when(returnRecordRepository.save(any(PharmacyReturnRecord.class))).thenAnswer(invocation -> {
@@ -144,18 +149,31 @@ class PharmacyApplicationServiceTest {
             ReflectionTestUtils.setField(saved, "version", 0L);
             return saved;
         });
+        when(billingServiceClient.applyRefund(eq(810101L), eq(new BigDecimal("28.00")), eq("患者退药"),
+                eq("401"), eq("PHARMACY_RETURN"), eq(701L), eq("pharmacy-return-701"),
+                eq("pharmacy-return-701")))
+                .thenReturn(new BillingRefundResponse(801L, "RF801", 810101L, 820101L,
+                        "PHARMACY_RETURN", 701L, 1001L, new BigDecimal("28.00"), "APPLIED"));
 
         var requested = service.requestReturn(501L, staffUser(), new RequestPharmacyReturnRequest("患者退药"));
 
         assertThat(requested.status()).isEqualTo(PharmacyReturnStatus.RETURN_REQUESTED);
+        assertThat(requested.refundRecordId()).isEqualTo(801L);
         assertThat(order.getReturnStatus()).isEqualTo(PharmacyReturnStatus.RETURN_REQUESTED);
         verify(outboxEventPublisher).publish(eq("PharmacyReturnRequestedEvent"), eq("PharmacyReturnRecord"),
                 eq(701L), eq(0L), eq("pharmacy.return.requested.v1"), anyMap());
 
         PharmacyReturnRecord record = returnRecord(701L, 501L, PharmacyReturnStatus.RETURN_REQUESTED);
+        record.setRefundRecordId(801L);
         when(returnRecordRepository.findById(701L)).thenReturn(Optional.of(record));
 
-        var completed = service.completeReturn(701L, staffUser(), new CompletePharmacyReturnRequest(801L, null));
+        assertThatThrownBy(() -> service.completeReturn(701L, staffUser(),
+                new CompletePharmacyReturnRequest(801L, null))).isInstanceOf(BusinessException.class);
+
+        var completed = service.applyRefundTerminal(new ApplyRefundTerminalEventRequest(
+                "refund-event-801", "RefundSucceededEvent", 801L, 810101L, 820101L,
+                "PHARMACY_RETURN", 701L, 1001L, new BigDecimal("28.00"), "SUCCEEDED",
+                "billing-service", "refund-event-801", "trace-rf"));
 
         assertThat(completed.status()).isEqualTo(PharmacyReturnStatus.RETURNED);
         assertThat(completed.refundRecordId()).isEqualTo(801L);
@@ -182,6 +200,7 @@ class PharmacyApplicationServiceTest {
         order.setPatientId(1001L);
         order.setChargeBillId(810101L);
         order.setPaymentRecordId(820101L);
+        order.setPaidAmount(new BigDecimal("28.00"));
         order.setPaidAt(LocalDateTime.now());
         return order;
     }

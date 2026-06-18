@@ -14,6 +14,7 @@ import com.neusoft.cloudclinic.medicaltech.domain.MedicalTechTaskStatus;
 import com.neusoft.cloudclinic.medicaltech.domain.MedicalTechTaskType;
 import com.neusoft.cloudclinic.medicaltech.dto.AiPreliminaryReportResponse;
 import com.neusoft.cloudclinic.medicaltech.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.medicaltech.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.CompleteTaskRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.CreateAiPreliminaryReportRequest;
 import com.neusoft.cloudclinic.medicaltech.dto.CreateFinalResultRequest;
@@ -68,6 +69,39 @@ public class MedicalTechApplicationService {
                 .or(() -> taskRepository.findByChargeBillId(request.chargeBillId()))
                 .map(this::toTaskResponse)
                 .orElseGet(() -> createTask(request, taskType));
+    }
+
+    @Transactional
+    public MedicalTechTaskResponse applyRefundTerminal(ApplyRefundTerminalEventRequest request) {
+        parseSupportedType(request.businessType());
+        if (isDuplicateEvent(request.eventId())) {
+            return refundTargetTask(request).map(this::toTaskResponse)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        }
+        recordInboxIfNew(request.eventId(), request.businessId(), request.traceId(),
+                request.eventType(), "medical-tech.apply-refund-terminal");
+        MedicalTechTask task = refundTargetTask(request)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (!task.getPatientId().equals(request.patientId())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "refund event patient mismatch");
+        }
+        if ("RefundSucceededEvent".equals(request.eventType())) {
+            if (task.getStatus() != MedicalTechTaskStatus.COMPLETED
+                    && task.getStatus() != MedicalTechTaskStatus.FINAL_RESULT_CONFIRMED
+                    && task.getStatus() != MedicalTechTaskStatus.MANUAL_CLOSED) {
+                task.setStatus(MedicalTechTaskStatus.CANCELLED);
+            }
+            publishRefundCompleted(task, request);
+            return toTaskResponse(task);
+        }
+        if ("RefundManuallyClosedEvent".equals(request.eventType())) {
+            if (task.getStatus() != MedicalTechTaskStatus.FINAL_RESULT_CONFIRMED) {
+                task.setStatus(MedicalTechTaskStatus.MANUAL_CLOSED);
+            }
+            publishRefundManualClosed(task, request);
+            return toTaskResponse(task);
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported refund terminal event");
     }
 
     @Transactional(readOnly = true)
@@ -225,13 +259,19 @@ public class MedicalTechApplicationService {
     }
 
     private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+        recordInboxIfNew(eventId, aggregateId, traceId,
+                "PaymentSucceededEvent", "medical-tech.apply-payment-succeeded");
+    }
+
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
+            String eventType, String handlerName) {
         if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
         inbox.setEventId(eventId);
-        inbox.setEventType("PaymentSucceededEvent");
-        inbox.setHandlerName("medical-tech.apply-payment-succeeded");
+        inbox.setEventType(eventType);
+        inbox.setHandlerName(handlerName);
         inbox.setSourceService("billing-service");
         inbox.setAggregateId(String.valueOf(aggregateId));
         inbox.setAggregateVersion(1);
@@ -241,6 +281,17 @@ public class MedicalTechApplicationService {
         inbox.setTraceId(traceId);
         inbox.setManualSkip(false);
         inboxEventRepository.save(inbox);
+    }
+
+    private boolean isDuplicateEvent(String eventId) {
+        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
+    }
+
+    private java.util.Optional<MedicalTechTask> refundTargetTask(ApplyRefundTerminalEventRequest request) {
+        return taskRepository.findByChargeBillId(request.chargeBillId())
+                .or(() -> request.paymentRecordId() == null
+                        ? java.util.Optional.empty()
+                        : taskRepository.findByPaymentRecordId(request.paymentRecordId()));
     }
 
     private MedicalTechTaskType parseSupportedType(String businessType) {
@@ -349,6 +400,26 @@ public class MedicalTechApplicationService {
         payload.put("sourceEventId", request.eventId());
         outboxEventPublisher.publish("MedicalTechTaskCreatedEvent", "MedicalTechTask", task.getId(),
                 task.getVersion(), "medical-tech.task.created.v1", payload);
+    }
+
+    private void publishRefundCompleted(MedicalTechTask task, ApplyRefundTerminalEventRequest request) {
+        Map<String, Object> payload = taskPayload(task);
+        payload.put("refundId", request.refundId());
+        payload.put("refundStatus", request.status());
+        payload.put("refundAmount", request.amount());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("MedicalTechRefundCompletedEvent", "MedicalTechTask", task.getId(),
+                task.getVersion(), "medical-tech.refund.completed.v1", payload);
+    }
+
+    private void publishRefundManualClosed(MedicalTechTask task, ApplyRefundTerminalEventRequest request) {
+        Map<String, Object> payload = taskPayload(task);
+        payload.put("refundId", request.refundId());
+        payload.put("refundStatus", request.status());
+        payload.put("refundAmount", request.amount());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("MedicalTechRefundManualClosedEvent", "MedicalTechTask", task.getId(),
+                task.getVersion(), "medical-tech.refund.manual-closed.v1", payload);
     }
 
     private Map<String, Object> taskPayload(MedicalTechTask task) {

@@ -541,8 +541,9 @@ public class BillingApplicationService {
         refund.setRefundNo("RF" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
         refund.setChargeBillId(bill.getId());
         refund.setPaymentRecordId(payment == null ? null : payment.getId());
-        refund.setBusinessType(bill.getBusinessType());
-        refund.setBusinessId(bill.getBusinessId());
+        BillingBusinessType refundBusinessType = refundBusinessType(request, bill);
+        refund.setBusinessType(refundBusinessType);
+        refund.setBusinessId(request.businessId() == null ? bill.getBusinessId() : request.businessId());
         refund.setPatientId(bill.getPatientId());
         refund.setAmount(request.amount());
         refund.setReason(request.reason());
@@ -553,6 +554,13 @@ public class BillingApplicationService {
         bill.setStatus(ChargeBillStatus.REFUNDING);
         publishRefund("RefundAppliedEvent", "billing.refund.applied.v1", refund, bill);
         return toRefundResponse(refund);
+    }
+
+    private BillingBusinessType refundBusinessType(ApplyRefundRequest request, ChargeBill bill) {
+        if (request.businessType() == null || request.businessType().isBlank()) {
+            return bill.getBusinessType();
+        }
+        return parseBusinessType(request.businessType());
     }
 
     private InvoiceResponse createInvoice(ChargeBill bill) {
@@ -648,6 +656,7 @@ public class BillingApplicationService {
     private void publishRefund(String eventType, String routingKey, RefundRecord refund, ChargeBill bill) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("refundRecordId", refund.getId());
+        payload.put("refundId", refund.getId());
         payload.put("refundNo", refund.getRefundNo());
         payload.put("chargeBillId", refund.getChargeBillId());
         payload.put("paymentRecordId", refund.getPaymentRecordId());
@@ -657,6 +666,7 @@ public class BillingApplicationService {
         payload.put("amount", refund.getAmount());
         payload.put("status", refund.getStatus().name());
         payload.put("billStatus", bill.getStatus().name());
+        payload.put("sourceService", "billing-service");
         outboxEventPublisher.publish(eventType, "RefundRecord", refund.getId(), refund.getVersion(),
                 routingKey, refund.getBusinessType().name(), payload);
     }

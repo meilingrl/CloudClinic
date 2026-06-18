@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.billing.infrastructure.prescription;
 
 import com.neusoft.cloudclinic.billing.dto.ApplyPrescriptionPaymentSucceededCommand;
+import com.neusoft.cloudclinic.billing.dto.ApplyPrescriptionRefundTerminalCommand;
 import com.neusoft.cloudclinic.common.security.SecurityConstants;
 import com.neusoft.cloudclinic.common.security.ServiceTokenProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -29,6 +30,20 @@ public class PrescriptionServiceClient {
                 "prescription.payment.apply-succeeded", command.traceId(), null);
         prescriptionRestClient.post()
                 .uri("/api/internal/prescription/payment-succeeded-events")
+                .header(HttpHeaders.AUTHORIZATION, SecurityConstants.BEARER_PREFIX + token)
+                .header(SecurityConstants.X_TRACE_ID, command.traceId() == null ? "" : command.traceId())
+                .header("Idempotency-Key", command.eventId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(command)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    public void applyRefundTerminal(ApplyPrescriptionRefundTerminalCommand command) {
+        String token = serviceTokenProvider.generateToken(CALLER_SERVICE, TARGET_SERVICE,
+                "prescription.refund.apply-terminal", command.traceId(), null);
+        prescriptionRestClient.post()
+                .uri("/api/internal/prescription/refund-terminal-events")
                 .header(HttpHeaders.AUTHORIZATION, SecurityConstants.BEARER_PREFIX + token)
                 .header(SecurityConstants.X_TRACE_ID, command.traceId() == null ? "" : command.traceId())
                 .header("Idempotency-Key", command.eventId())

@@ -5,5 +5,6 @@ public enum TreatmentTaskStatus {
     ACCEPTED,
     IN_PROGRESS,
     COMPLETED,
+    CANCELLED,
     MANUAL_CLOSED
 }

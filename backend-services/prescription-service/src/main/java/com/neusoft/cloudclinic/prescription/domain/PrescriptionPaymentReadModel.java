@@ -25,6 +25,17 @@ public class PrescriptionPaymentReadModel extends BaseEntity {
     private BigDecimal paidAmount;
     @Column(name = "paid_at")
     private LocalDateTime paidAt;
+    @Column(name = "refund_record_id")
+    private Long refundRecordId;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "refund_status", nullable = false, length = 32)
+    private PrescriptionRefundStatus refundStatus = PrescriptionRefundStatus.NONE;
+    @Column(name = "refunded_amount", precision = 12, scale = 2)
+    private BigDecimal refundedAmount;
+    @Column(name = "refunded_at")
+    private LocalDateTime refundedAt;
+    @Column(name = "refund_source_event_id", length = 64)
+    private String refundSourceEventId;
 
     public Long getPrescriptionId() { return prescriptionId; }
     public void setPrescriptionId(Long prescriptionId) { this.prescriptionId = prescriptionId; }
@@ -38,4 +49,14 @@ public class PrescriptionPaymentReadModel extends BaseEntity {
     public void setPaidAmount(BigDecimal paidAmount) { this.paidAmount = paidAmount; }
     public LocalDateTime getPaidAt() { return paidAt; }
     public void setPaidAt(LocalDateTime paidAt) { this.paidAt = paidAt; }
+    public Long getRefundRecordId() { return refundRecordId; }
+    public void setRefundRecordId(Long refundRecordId) { this.refundRecordId = refundRecordId; }
+    public PrescriptionRefundStatus getRefundStatus() { return refundStatus; }
+    public void setRefundStatus(PrescriptionRefundStatus refundStatus) { this.refundStatus = refundStatus; }
+    public BigDecimal getRefundedAmount() { return refundedAmount; }
+    public void setRefundedAmount(BigDecimal refundedAmount) { this.refundedAmount = refundedAmount; }
+    public LocalDateTime getRefundedAt() { return refundedAt; }
+    public void setRefundedAt(LocalDateTime refundedAt) { this.refundedAt = refundedAt; }
+    public String getRefundSourceEventId() { return refundSourceEventId; }
+    public void setRefundSourceEventId(String refundSourceEventId) { this.refundSourceEventId = refundSourceEventId; }
 }

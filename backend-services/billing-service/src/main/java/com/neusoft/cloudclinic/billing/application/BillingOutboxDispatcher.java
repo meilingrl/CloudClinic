@@ -3,10 +3,15 @@ package com.neusoft.cloudclinic.billing.application;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.billing.dto.ApplyMedicalTechPaymentSucceededCommand;
+import com.neusoft.cloudclinic.billing.dto.ApplyMedicalTechRefundTerminalCommand;
+import com.neusoft.cloudclinic.billing.dto.ApplyPharmacyRefundTerminalCommand;
 import com.neusoft.cloudclinic.billing.dto.ApplyPrescriptionPaymentSucceededCommand;
+import com.neusoft.cloudclinic.billing.dto.ApplyPrescriptionRefundTerminalCommand;
 import com.neusoft.cloudclinic.billing.dto.ApplyRegistrationPaymentSucceededCommand;
 import com.neusoft.cloudclinic.billing.dto.ApplyTreatmentPaymentSucceededCommand;
+import com.neusoft.cloudclinic.billing.dto.ApplyTreatmentRefundTerminalCommand;
 import com.neusoft.cloudclinic.billing.infrastructure.medicaltech.MedicalTechServiceClient;
+import com.neusoft.cloudclinic.billing.infrastructure.pharmacy.PharmacyServiceClient;
 import com.neusoft.cloudclinic.billing.infrastructure.prescription.PrescriptionServiceClient;
 import com.neusoft.cloudclinic.billing.infrastructure.registration.RegistrationServiceClient;
 import com.neusoft.cloudclinic.billing.infrastructure.treatment.TreatmentServiceClient;
@@ -30,16 +35,19 @@ public class BillingOutboxDispatcher {
     private final MedicalTechServiceClient medicalTechServiceClient;
     private final TreatmentServiceClient treatmentServiceClient;
     private final PrescriptionServiceClient prescriptionServiceClient;
+    private final PharmacyServiceClient pharmacyServiceClient;
 
     public BillingOutboxDispatcher(OutboxEventRepository outboxEventRepository, ObjectMapper objectMapper,
             RegistrationServiceClient registrationServiceClient, MedicalTechServiceClient medicalTechServiceClient,
-            TreatmentServiceClient treatmentServiceClient, PrescriptionServiceClient prescriptionServiceClient) {
+            TreatmentServiceClient treatmentServiceClient, PrescriptionServiceClient prescriptionServiceClient,
+            PharmacyServiceClient pharmacyServiceClient) {
         this.outboxEventRepository = outboxEventRepository;
         this.objectMapper = objectMapper;
         this.registrationServiceClient = registrationServiceClient;
         this.medicalTechServiceClient = medicalTechServiceClient;
         this.treatmentServiceClient = treatmentServiceClient;
         this.prescriptionServiceClient = prescriptionServiceClient;
+        this.pharmacyServiceClient = pharmacyServiceClient;
     }
 
     @Transactional
@@ -55,7 +63,7 @@ public class BillingOutboxDispatcher {
             }
             event.setStatus(OutboxStatus.PUBLISHING);
             try {
-                dispatchPaymentSucceeded(event);
+                dispatchEvent(event);
                 event.setStatus(OutboxStatus.PUBLISHED);
                 event.setPublishedAt(LocalDateTime.now());
                 published++;
@@ -69,14 +77,31 @@ public class BillingOutboxDispatcher {
     }
 
     private boolean supports(OutboxEvent event) {
-        if (!"PaymentSucceededEvent".equals(event.getEventType())) {
-            return false;
-        }
         JsonNode envelope = readJson(event.getPayloadJson());
-        return switch (text(envelope.path("payload"), "businessType")) {
-            case "REGISTRATION", "EXAMINATION", "LAB_TEST", "TREATMENT", "PRESCRIPTION" -> true;
-            default -> false;
-        };
+        String businessType = text(envelope.path("payload"), "businessType");
+        if ("PaymentSucceededEvent".equals(event.getEventType())) {
+            return switch (businessType) {
+                case "REGISTRATION", "EXAMINATION", "LAB_TEST", "TREATMENT", "PRESCRIPTION" -> true;
+                default -> false;
+            };
+        }
+        if (isRefundTerminal(event.getEventType())) {
+            return switch (businessType) {
+                case "EXAMINATION", "LAB_TEST", "TREATMENT", "PRESCRIPTION", "PHARMACY_RETURN" -> true;
+                default -> false;
+            };
+        }
+        return false;
+    }
+
+    private void dispatchEvent(OutboxEvent event) {
+        if ("PaymentSucceededEvent".equals(event.getEventType())) {
+            dispatchPaymentSucceeded(event);
+            return;
+        }
+        if (isRefundTerminal(event.getEventType())) {
+            dispatchRefundTerminal(event);
+        }
     }
 
     private void dispatchPaymentSucceeded(OutboxEvent event) {
@@ -147,6 +172,47 @@ public class BillingOutboxDispatcher {
         }
     }
 
+    private void dispatchRefundTerminal(OutboxEvent event) {
+        JsonNode envelope = readJson(event.getPayloadJson());
+        JsonNode payload = envelope.path("payload");
+        String businessType = text(payload, "businessType");
+        String eventId = text(envelope, "eventId");
+        String traceId = coalesce(text(envelope, "traceId"), text(payload, "traceId"));
+        String sourceService = coalesce(text(payload, "sourceService"), text(envelope, "producer"));
+        String sourceEventId = coalesce(text(payload, "sourceEventId"), eventId);
+        if ("EXAMINATION".equals(businessType) || "LAB_TEST".equals(businessType)) {
+            medicalTechServiceClient.applyRefundTerminal(new ApplyMedicalTechRefundTerminalCommand(
+                    eventId, event.getEventType(), refundId(payload), longValue(payload, "chargeBillId"),
+                    nullableLong(payload, "paymentRecordId"), businessType, longValue(payload, "businessId"),
+                    longValue(payload, "patientId"), decimalValue(payload, "amount"), text(payload, "status"),
+                    sourceService, sourceEventId, traceId));
+            return;
+        }
+        if ("TREATMENT".equals(businessType)) {
+            treatmentServiceClient.applyRefundTerminal(new ApplyTreatmentRefundTerminalCommand(
+                    eventId, event.getEventType(), refundId(payload), longValue(payload, "chargeBillId"),
+                    nullableLong(payload, "paymentRecordId"), businessType, longValue(payload, "businessId"),
+                    longValue(payload, "patientId"), decimalValue(payload, "amount"), text(payload, "status"),
+                    sourceService, sourceEventId, traceId));
+            return;
+        }
+        if ("PRESCRIPTION".equals(businessType)) {
+            prescriptionServiceClient.applyRefundTerminal(new ApplyPrescriptionRefundTerminalCommand(
+                    eventId, event.getEventType(), refundId(payload), longValue(payload, "chargeBillId"),
+                    nullableLong(payload, "paymentRecordId"), businessType, longValue(payload, "businessId"),
+                    longValue(payload, "patientId"), decimalValue(payload, "amount"), text(payload, "status"),
+                    sourceService, sourceEventId, traceId));
+            return;
+        }
+        if ("PHARMACY_RETURN".equals(businessType)) {
+            pharmacyServiceClient.applyRefundTerminal(new ApplyPharmacyRefundTerminalCommand(
+                    eventId, event.getEventType(), refundId(payload), longValue(payload, "chargeBillId"),
+                    nullableLong(payload, "paymentRecordId"), businessType, longValue(payload, "businessId"),
+                    longValue(payload, "patientId"), decimalValue(payload, "amount"), text(payload, "status"),
+                    sourceService, sourceEventId, traceId));
+        }
+    }
+
     private void dispatchRegistrationPaymentSucceeded(JsonNode payload, String eventId, String traceId) {
         registrationServiceClient.applyPaymentSucceeded(new ApplyRegistrationPaymentSucceededCommand(
                 eventId,
@@ -179,6 +245,21 @@ public class BillingOutboxDispatcher {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "missing outbox payload field: " + field);
         }
         return value;
+    }
+
+    private Long refundId(JsonNode node) {
+        Long value = nullableLong(node, "refundId");
+        if (value == null) {
+            value = nullableLong(node, "refundRecordId");
+        }
+        if (value == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "missing outbox payload field: refundId");
+        }
+        return value;
+    }
+
+    private boolean isRefundTerminal(String eventType) {
+        return "RefundSucceededEvent".equals(eventType) || "RefundManuallyClosedEvent".equals(eventType);
     }
 
     private Long nullableLong(JsonNode node, String field) {

@@ -9,6 +9,7 @@ import com.neusoft.cloudclinic.common.repository.OutboxEventRepository;
 import com.neusoft.cloudclinic.treatment.TreatmentServiceApplication;
 import com.neusoft.cloudclinic.treatment.domain.TreatmentTaskType;
 import com.neusoft.cloudclinic.treatment.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.treatment.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.treatment.repository.TreatmentTaskRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -42,6 +43,28 @@ class TreatmentPaymentSucceededIntegrationTest {
         outboxEventRepository.deleteAll();
         inboxEventRepository.deleteAll();
         taskRepository.deleteAll();
+    }
+
+    @Test
+    void refundSucceededCancelsOpenTaskWritesInboxAndPublishesRefundEvent() {
+        var created = service.applyPaymentSucceeded(request("payment-event-tr-refund"));
+        outboxEventRepository.deleteAll();
+
+        var refunded = service.applyRefundTerminal(new ApplyRefundTerminalEventRequest(
+                "refund-event-tr", "RefundSucceededEvent", 91011L, 71011L, 81011L,
+                "TREATMENT", 90011L, 1001L, new BigDecimal("28.00"), "SUCCEEDED",
+                "billing-service", "refund-event-tr", "trace-refund-tr"));
+        var duplicate = service.applyRefundTerminal(new ApplyRefundTerminalEventRequest(
+                "refund-event-tr", "RefundSucceededEvent", 91011L, 71011L, 81011L,
+                "TREATMENT", 90011L, 1001L, new BigDecimal("28.00"), "SUCCEEDED",
+                "billing-service", "refund-event-tr", "trace-refund-tr"));
+
+        assertThat(duplicate.id()).isEqualTo(refunded.id()).isEqualTo(created.id());
+        assertThat(taskRepository.findById(created.id()).orElseThrow().getStatus().name()).isEqualTo("CANCELLED");
+        assertThat(inboxEventRepository.findByEventId("refund-event-tr")).isPresent();
+        assertThat(outboxEventRepository.findAll())
+                .extracting(OutboxEvent::getEventType)
+                .containsExactly("TreatmentRefundCompletedEvent");
     }
 
     @Test

@@ -325,7 +325,7 @@ class BillingApplicationServiceTest {
             return refund;
         });
 
-        var applied = service.applyRefund(99L, new ApplyRefundRequest(new BigDecimal("20.00"), "退费", "cashier"));
+        var applied = service.applyRefund(99L, new ApplyRefundRequest(new BigDecimal("20.00"), "退费", "cashier", null, null));
         assertThat(applied.status()).isEqualTo(RefundStatus.APPLIED);
         verify(outboxEventPublisher).publish(eq("RefundAppliedEvent"), eq("RefundRecord"), eq(201L),
                 eq(0L), eq("billing.refund.applied.v1"), eq("REGISTRATION"), any());
@@ -583,7 +583,7 @@ class BillingApplicationServiceTest {
         });
 
         var response = service.applyRefundForCurrentPatient(patientUser(7L), 99L,
-                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient"));
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient", null, null));
 
         assertThat(response.status()).isEqualTo(RefundStatus.APPLIED);
         assertThat(response.patientId()).isEqualTo(7L);
@@ -600,7 +600,7 @@ class BillingApplicationServiceTest {
     @Test
     void applyRefundForCurrentPatientRejectsNullCurrentUserBeforeRepositoryLookup() {
         assertThatThrownBy(() -> service.applyRefundForCurrentPatient(null, 99L,
-                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient", null, null)))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
 
@@ -611,7 +611,7 @@ class BillingApplicationServiceTest {
     @Test
     void applyRefundForCurrentPatientRejectsNonPatientBeforeRepositoryLookup() {
         assertThatThrownBy(() -> service.applyRefundForCurrentPatient(staffUserWithPatientId("DOCTOR", 7L), 99L,
-                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient", null, null)))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
 
@@ -622,7 +622,7 @@ class BillingApplicationServiceTest {
     @Test
     void applyRefundForCurrentPatientRejectsMissingPatientIdBeforeRepositoryLookup() {
         assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(null), 99L,
-                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient", null, null)))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
 
@@ -635,7 +635,7 @@ class BillingApplicationServiceTest {
         when(chargeBillRepository.findById(99L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(7L), 99L,
-                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient", null, null)))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND));
 
@@ -650,7 +650,7 @@ class BillingApplicationServiceTest {
         when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
 
         assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(7L), 99L,
-                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient", null, null)))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
 
@@ -665,7 +665,7 @@ class BillingApplicationServiceTest {
         when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
 
         assertThatThrownBy(() -> service.applyRefundForCurrentPatient(patientUser(7L), 99L,
-                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient")))
+                new ApplyRefundRequest(new BigDecimal("5.00"), "退费", "patient", null, null)))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
 

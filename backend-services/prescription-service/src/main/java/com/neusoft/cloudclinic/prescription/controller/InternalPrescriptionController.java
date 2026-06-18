@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.prescription.controller;
 import com.neusoft.cloudclinic.common.api.Result;
 import com.neusoft.cloudclinic.prescription.application.PrescriptionApplicationService;
 import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.prescription.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.prescription.dto.PrescriptionResponse;
 import com.neusoft.cloudclinic.prescription.security.ServiceTokenGuard;
 import jakarta.validation.Valid;
@@ -30,5 +31,12 @@ public class InternalPrescriptionController {
             @Valid @RequestBody ApplyPaymentSucceededEventRequest request) {
         serviceTokenGuard.requireScope(authorization, "prescription.payment.apply-succeeded");
         return Result.success(prescriptionApplicationService.applyPaymentSucceeded(request));
+    }
+
+    @PostMapping("/refund-terminal-events")
+    public Result<PrescriptionResponse> applyRefundTerminal(@RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody ApplyRefundTerminalEventRequest request) {
+        serviceTokenGuard.requireScope(authorization, "prescription.refund.apply-terminal");
+        return Result.success(prescriptionApplicationService.applyRefundTerminal(request));
     }
 }

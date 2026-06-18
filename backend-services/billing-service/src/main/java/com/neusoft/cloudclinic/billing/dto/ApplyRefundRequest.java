@@ -9,6 +9,8 @@ import java.math.BigDecimal;
 public record ApplyRefundRequest(
         @NotNull @DecimalMin("0.01") BigDecimal amount,
         @NotBlank String reason,
-        String operatorId
+        String operatorId,
+        String businessType,
+        Long businessId
 ) {
 }

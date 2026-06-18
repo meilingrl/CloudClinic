@@ -6,5 +6,7 @@ public enum MedicalTechTaskStatus {
     ACCEPTED,
     IN_PROGRESS,
     COMPLETED,
-    FINAL_RESULT_CONFIRMED
+    FINAL_RESULT_CONFIRMED,
+    CANCELLED,
+    MANUAL_CLOSED
 }

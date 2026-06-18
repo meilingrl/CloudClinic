@@ -12,8 +12,10 @@ import com.neusoft.cloudclinic.prescription.domain.PrescriptionAiReviewStatus;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionItem;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentReadModel;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionPaymentStatus;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionRefundStatus;
 import com.neusoft.cloudclinic.prescription.domain.PrescriptionStatus;
 import com.neusoft.cloudclinic.prescription.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.prescription.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.prescription.dto.ConfirmPrescriptionRequest;
 import com.neusoft.cloudclinic.prescription.dto.CreateAiReviewRequest;
 import com.neusoft.cloudclinic.prescription.dto.CreatePrescriptionDraftRequest;
@@ -196,14 +198,59 @@ public class PrescriptionApplicationService {
         return toResponse(prescription, items(prescription.getId()));
     }
 
+    @Transactional
+    public PrescriptionResponse applyRefundTerminal(ApplyRefundTerminalEventRequest request) {
+        if (!BUSINESS_TYPE.equals(request.businessType())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported prescription refund type");
+        }
+        if (isDuplicateEvent(request.eventId())) {
+            return toResponse(requirePrescription(request.businessId()), items(request.businessId()));
+        }
+        recordInboxIfNew(request.eventId(), request.businessId(), request.traceId(),
+                request.eventType(), "prescription.apply-refund-terminal");
+        Prescription prescription = requirePrescription(request.businessId());
+        if (!prescription.getPatientId().equals(request.patientId())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "refund event patient mismatch");
+        }
+        PrescriptionPaymentReadModel payment = paymentReadModelRepository.findByChargeBillId(request.chargeBillId())
+                .or(() -> request.paymentRecordId() == null
+                        ? java.util.Optional.empty()
+                        : paymentReadModelRepository.findByPaymentRecordId(request.paymentRecordId()))
+                .or(() -> paymentReadModelRepository.findByPrescriptionId(prescription.getId()))
+                .orElseGet(() -> createUnpaidPaymentReadModel(prescription.getId()));
+        payment.setChargeBillId(request.chargeBillId());
+        payment.setPaymentRecordId(request.paymentRecordId());
+        payment.setRefundRecordId(request.refundId());
+        payment.setRefundedAmount(request.amount());
+        payment.setRefundedAt(LocalDateTime.now());
+        payment.setRefundSourceEventId(request.eventId());
+        if ("RefundSucceededEvent".equals(request.eventType())) {
+            payment.setRefundStatus(PrescriptionRefundStatus.REFUNDED);
+            publishPrescriptionRefundCompleted(prescription, payment, request);
+            return toResponse(prescription, items(prescription.getId()));
+        }
+        if ("RefundManuallyClosedEvent".equals(request.eventType())) {
+            payment.setRefundStatus(PrescriptionRefundStatus.MANUAL_CLOSED);
+            publishPrescriptionRefundManualClosed(prescription, payment, request);
+            return toResponse(prescription, items(prescription.getId()));
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported refund terminal event");
+    }
+
     private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+        recordInboxIfNew(eventId, aggregateId, traceId,
+                "PaymentSucceededEvent", "prescription.apply-payment-succeeded");
+    }
+
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
+            String eventType, String handlerName) {
         if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
         inbox.setEventId(eventId);
-        inbox.setEventType("PaymentSucceededEvent");
-        inbox.setHandlerName("prescription.apply-payment-succeeded");
+        inbox.setEventType(eventType);
+        inbox.setHandlerName(handlerName);
         inbox.setSourceService("billing-service");
         inbox.setAggregateId(String.valueOf(aggregateId));
         inbox.setAggregateVersion(1);
@@ -213,6 +260,10 @@ public class PrescriptionApplicationService {
         inbox.setTraceId(traceId);
         inbox.setManualSkip(false);
         inboxEventRepository.save(inbox);
+    }
+
+    private boolean isDuplicateEvent(String eventId) {
+        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
     }
 
     private PrescriptionAiReviewRecord createAiReviewRecord(Prescription prescription) {
@@ -334,6 +385,32 @@ public class PrescriptionApplicationService {
                 prescription.getVersion(), "prescription.paid.v1", payload);
     }
 
+    private void publishPrescriptionRefundCompleted(Prescription prescription, PrescriptionPaymentReadModel payment,
+            ApplyRefundTerminalEventRequest request) {
+        Map<String, Object> payload = prescriptionPayload(prescription, items(prescription.getId()));
+        payload.put("chargeBillId", payment.getChargeBillId());
+        payload.put("paymentRecordId", payment.getPaymentRecordId());
+        payload.put("refundRecordId", payment.getRefundRecordId());
+        payload.put("refundStatus", payment.getRefundStatus().name());
+        payload.put("refundedAmount", payment.getRefundedAmount());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("PrescriptionRefundCompletedEvent", "Prescription", prescription.getId(),
+                prescription.getVersion(), "prescription.refund.completed.v1", payload);
+    }
+
+    private void publishPrescriptionRefundManualClosed(Prescription prescription, PrescriptionPaymentReadModel payment,
+            ApplyRefundTerminalEventRequest request) {
+        Map<String, Object> payload = prescriptionPayload(prescription, items(prescription.getId()));
+        payload.put("chargeBillId", payment.getChargeBillId());
+        payload.put("paymentRecordId", payment.getPaymentRecordId());
+        payload.put("refundRecordId", payment.getRefundRecordId());
+        payload.put("refundStatus", payment.getRefundStatus().name());
+        payload.put("refundedAmount", payment.getRefundedAmount());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("PrescriptionRefundManualClosedEvent", "Prescription", prescription.getId(),
+                prescription.getVersion(), "prescription.refund.manual-closed.v1", payload);
+    }
+
     private Map<String, Object> prescriptionPayload(Prescription prescription, List<PrescriptionItem> items) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("prescriptionId", prescription.getId());
@@ -382,6 +459,8 @@ public class PrescriptionApplicationService {
 
     private PrescriptionPaymentResponse toPaymentResponse(PrescriptionPaymentReadModel payment) {
         return new PrescriptionPaymentResponse(payment.getId(), payment.getChargeBillId(),
-                payment.getPaymentRecordId(), payment.getPaymentStatus(), payment.getPaidAmount(), payment.getPaidAt());
+                payment.getPaymentRecordId(), payment.getPaymentStatus(), payment.getPaidAmount(), payment.getPaidAt(),
+                payment.getRefundRecordId(), payment.getRefundStatus(), payment.getRefundedAmount(),
+                payment.getRefundedAt(), payment.getRefundSourceEventId());
     }
 }

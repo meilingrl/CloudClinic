@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.treatment.controller;
 import com.neusoft.cloudclinic.common.api.Result;
 import com.neusoft.cloudclinic.treatment.application.TreatmentApplicationService;
 import com.neusoft.cloudclinic.treatment.dto.ApplyPaymentSucceededEventRequest;
+import com.neusoft.cloudclinic.treatment.dto.ApplyRefundTerminalEventRequest;
 import com.neusoft.cloudclinic.treatment.dto.TreatmentTaskResponse;
 import com.neusoft.cloudclinic.treatment.security.ServiceTokenGuard;
 import jakarta.validation.Valid;
@@ -30,5 +31,12 @@ public class InternalTreatmentController {
             @Valid @RequestBody ApplyPaymentSucceededEventRequest request) {
         serviceTokenGuard.requireScope(authorization, "treatment.task.apply-payment-succeeded");
         return Result.success(treatmentApplicationService.applyPaymentSucceeded(request));
+    }
+
+    @PostMapping("/refund-terminal-events")
+    public Result<TreatmentTaskResponse> applyRefundTerminal(@RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody ApplyRefundTerminalEventRequest request) {
+        serviceTokenGuard.requireScope(authorization, "treatment.refund.apply-terminal");
+        return Result.success(treatmentApplicationService.applyRefundTerminal(request));
     }
 }

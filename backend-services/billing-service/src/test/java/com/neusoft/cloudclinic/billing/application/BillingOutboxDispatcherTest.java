@@ -11,6 +11,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neusoft.cloudclinic.billing.BillingServiceApplication;
 import com.neusoft.cloudclinic.billing.infrastructure.medicaltech.MedicalTechServiceClient;
+import com.neusoft.cloudclinic.billing.infrastructure.pharmacy.PharmacyServiceClient;
 import com.neusoft.cloudclinic.billing.infrastructure.prescription.PrescriptionServiceClient;
 import com.neusoft.cloudclinic.billing.infrastructure.registration.RegistrationServiceClient;
 import com.neusoft.cloudclinic.billing.infrastructure.treatment.TreatmentServiceClient;
@@ -55,7 +56,7 @@ class BillingOutboxDispatcherTest {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://registration-service:8106");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         BillingOutboxDispatcher dispatcher = dispatcher(new RegistrationServiceClient(builder.build(), provider()),
-                null, null, null);
+                null, null, null, null);
         OutboxEvent event = outboxEventRepository.saveAndFlush(event("PaymentSucceededEvent", """
                 {"eventId":"payment-event-1","eventType":"PaymentSucceededEvent","traceId":"trace-17","payload":{"businessType":"REGISTRATION","businessId":11,"chargeBillId":701,"paymentRecordId":801}}
                 """));
@@ -85,7 +86,7 @@ class BillingOutboxDispatcherTest {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://medical-tech-service:8106");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         BillingOutboxDispatcher dispatcher = dispatcher(null, new MedicalTechServiceClient(builder.build(), provider()),
-                null, null);
+                null, null, null);
         OutboxEvent event = outboxEventRepository.saveAndFlush(event("PaymentSucceededEvent", """
                 {"eventId":"payment-event-mt","eventType":"PaymentSucceededEvent","traceId":"trace-mt","payload":{"businessType":"EXAMINATION","businessId":901,"medicalOrderId":901,"visitCaseId":801,"registrationId":701,"patientId":1001,"chargeBillId":711,"paymentRecordId":811,"itemId":601,"itemName":"胸部CT","doctorStaffId":301,"doctorProfileId":201,"departmentId":21,"departmentName":"放射科","amount":68.00,"paidAt":"2026-06-18T10:15:30"}}
                 """));
@@ -115,7 +116,7 @@ class BillingOutboxDispatcherTest {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://treatment-service:8107");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         BillingOutboxDispatcher dispatcher = dispatcher(null, null,
-                new TreatmentServiceClient(builder.build(), provider()), null);
+                new TreatmentServiceClient(builder.build(), provider()), null, null);
         OutboxEvent event = outboxEventRepository.saveAndFlush(event("PaymentSucceededEvent", """
                 {"eventId":"payment-event-tr","eventType":"PaymentSucceededEvent","traceId":"trace-tr","payload":{"businessType":"TREATMENT","businessId":902,"medicalOrderId":902,"visitCaseId":802,"registrationId":702,"patientId":1002,"chargeBillId":712,"paymentRecordId":812,"itemId":602,"itemName":"雾化治疗","amount":28.00,"paidAt":"2026-06-18T10:16:30"}}
                 """));
@@ -138,7 +139,7 @@ class BillingOutboxDispatcherTest {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://prescription-service:8108");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         BillingOutboxDispatcher dispatcher = dispatcher(null, null, null,
-                new PrescriptionServiceClient(builder.build(), provider()));
+                new PrescriptionServiceClient(builder.build(), provider()), null);
         OutboxEvent event = outboxEventRepository.saveAndFlush(event("PaymentSucceededEvent", """
                 {"eventId":"payment-event-rx","eventType":"PaymentSucceededEvent","traceId":"trace-rx","payload":{"businessType":"PRESCRIPTION","businessId":903,"patientId":1003,"chargeBillId":713,"paymentRecordId":813,"amount":38.00,"paidAt":"2026-06-18T10:17:30"}}
                 """));
@@ -158,10 +159,62 @@ class BillingOutboxDispatcherTest {
     }
 
     @Test
+    void dispatchesMedicalTechRefundSucceededEvent() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://medical-tech-service:8106");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        BillingOutboxDispatcher dispatcher = dispatcher(null, new MedicalTechServiceClient(builder.build(), provider()),
+                null, null, null);
+        OutboxEvent event = outboxEventRepository.saveAndFlush(event("RefundSucceededEvent", """
+                {"eventId":"refund-event-mt","eventType":"RefundSucceededEvent","traceId":"trace-rf-mt","producer":"billing-service","payload":{"refundId":901,"chargeBillId":711,"paymentRecordId":811,"businessType":"EXAMINATION","businessId":901,"patientId":1001,"amount":68.00,"status":"SUCCEEDED"}}
+                """));
+
+        server.expect(once(), requestTo(
+                        "http://medical-tech-service:8106/api/internal/medical-tech/refund-terminal-events"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(SecurityConstants.X_TRACE_ID, "trace-rf-mt"))
+                .andExpect(header("Idempotency-Key", "refund-event-mt"))
+                .andExpect(jsonPath("$.eventId").value("refund-event-mt"))
+                .andExpect(jsonPath("$.eventType").value("RefundSucceededEvent"))
+                .andExpect(jsonPath("$.refundId").value(901))
+                .andExpect(jsonPath("$.businessType").value("EXAMINATION"))
+                .andRespond(withSuccess("{\"code\":\"SUCCESS\"}", MediaType.APPLICATION_JSON));
+
+        assertThat(dispatcher.dispatch(List.of(event))).isEqualTo(1);
+        assertThat(event.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+        server.verify();
+    }
+
+    @Test
+    void dispatchesPharmacyRefundSucceededEvent() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://pharmacy-service:8110");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        BillingOutboxDispatcher dispatcher = dispatcher(null, null, null, null,
+                new PharmacyServiceClient(builder.build(), provider()));
+        OutboxEvent event = outboxEventRepository.saveAndFlush(event("RefundSucceededEvent", """
+                {"eventId":"refund-event-pharmacy","eventType":"RefundSucceededEvent","traceId":"trace-rf-pharmacy","producer":"billing-service","payload":{"refundId":931,"chargeBillId":731,"paymentRecordId":831,"businessType":"PHARMACY_RETURN","businessId":701,"patientId":1001,"amount":28.00,"status":"SUCCEEDED"}}
+                """));
+
+        server.expect(once(), requestTo(
+                        "http://pharmacy-service:8110/api/internal/pharmacy/refund-terminal-events"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(SecurityConstants.X_TRACE_ID, "trace-rf-pharmacy"))
+                .andExpect(header("Idempotency-Key", "refund-event-pharmacy"))
+                .andExpect(jsonPath("$.eventId").value("refund-event-pharmacy"))
+                .andExpect(jsonPath("$.refundId").value(931))
+                .andExpect(jsonPath("$.businessType").value("PHARMACY_RETURN"))
+                .andExpect(jsonPath("$.businessId").value(701))
+                .andRespond(withSuccess("{\"code\":\"SUCCESS\"}", MediaType.APPLICATION_JSON));
+
+        assertThat(dispatcher.dispatch(List.of(event))).isEqualTo(1);
+        assertThat(event.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+        server.verify();
+    }
+
+    @Test
     void ignoresUnsupportedPaymentEvents() {
         BillingOutboxDispatcher dispatcher = dispatcher(
                 new RegistrationServiceClient(RestClient.builder().baseUrl("http://127.0.0.1:9").build(), provider()),
-                null, null, null);
+                null, null, null, null);
         OutboxEvent event = outboxEventRepository.saveAndFlush(event("PaymentSucceededEvent", """
                 {"eventId":"payment-event-2","eventType":"PaymentSucceededEvent","payload":{"businessType":"PHARMACY_RETURN","businessId":11,"chargeBillId":701,"paymentRecordId":801}}
                 """));
@@ -174,7 +227,7 @@ class BillingOutboxDispatcherTest {
 
     private BillingOutboxDispatcher dispatcher(RegistrationServiceClient registrationServiceClient,
             MedicalTechServiceClient medicalTechServiceClient, TreatmentServiceClient treatmentServiceClient,
-            PrescriptionServiceClient prescriptionServiceClient) {
+            PrescriptionServiceClient prescriptionServiceClient, PharmacyServiceClient pharmacyServiceClient) {
         ServiceTokenProvider provider = provider();
         return new BillingOutboxDispatcher(outboxEventRepository, objectMapper,
                 registrationServiceClient == null
@@ -188,7 +241,10 @@ class BillingOutboxDispatcherTest {
                         : treatmentServiceClient,
                 prescriptionServiceClient == null
                         ? new PrescriptionServiceClient(RestClient.builder().baseUrl("http://127.0.0.1:9").build(), provider)
-                        : prescriptionServiceClient);
+                        : prescriptionServiceClient,
+                pharmacyServiceClient == null
+                        ? new PharmacyServiceClient(RestClient.builder().baseUrl("http://127.0.0.1:9").build(), provider)
+                        : pharmacyServiceClient);
     }
 
     private OutboxEvent event(String eventType, String payloadJson) {

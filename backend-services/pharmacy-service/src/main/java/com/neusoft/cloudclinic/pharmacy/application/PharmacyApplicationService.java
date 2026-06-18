@@ -12,6 +12,8 @@ import com.neusoft.cloudclinic.pharmacy.domain.DispenseStatus;
 import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnRecord;
 import com.neusoft.cloudclinic.pharmacy.domain.PharmacyReturnStatus;
 import com.neusoft.cloudclinic.pharmacy.dto.ApplyPrescriptionPaidEventRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.ApplyRefundTerminalEventRequest;
+import com.neusoft.cloudclinic.pharmacy.dto.BillingRefundResponse;
 import com.neusoft.cloudclinic.pharmacy.dto.CompleteDispenseRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.CompletePharmacyReturnRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.DispenseItemRequest;
@@ -20,6 +22,7 @@ import com.neusoft.cloudclinic.pharmacy.dto.DispenseOrderResponse;
 import com.neusoft.cloudclinic.pharmacy.dto.PharmacyReturnResponse;
 import com.neusoft.cloudclinic.pharmacy.dto.PrepareDispenseRequest;
 import com.neusoft.cloudclinic.pharmacy.dto.RequestPharmacyReturnRequest;
+import com.neusoft.cloudclinic.pharmacy.infrastructure.billing.BillingServiceClient;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseItemRepository;
 import com.neusoft.cloudclinic.pharmacy.repository.DispenseOrderRepository;
 import com.neusoft.cloudclinic.pharmacy.repository.PharmacyReturnRecordRepository;
@@ -43,34 +46,39 @@ public class PharmacyApplicationService {
     private final PharmacyReturnRecordRepository returnRecordRepository;
     private final InboxEventRepository inboxEventRepository;
     private final PharmacyOutboxEventPublisher outboxEventPublisher;
+    private final BillingServiceClient billingServiceClient;
 
     public PharmacyApplicationService(DispenseOrderRepository dispenseOrderRepository,
             DispenseItemRepository dispenseItemRepository, PharmacyReturnRecordRepository returnRecordRepository,
-            InboxEventRepository inboxEventRepository, PharmacyOutboxEventPublisher outboxEventPublisher) {
+            InboxEventRepository inboxEventRepository, PharmacyOutboxEventPublisher outboxEventPublisher,
+            BillingServiceClient billingServiceClient) {
         this.dispenseOrderRepository = dispenseOrderRepository;
         this.dispenseItemRepository = dispenseItemRepository;
         this.returnRecordRepository = returnRecordRepository;
         this.inboxEventRepository = inboxEventRepository;
         this.outboxEventPublisher = outboxEventPublisher;
+        this.billingServiceClient = billingServiceClient;
     }
 
     @Transactional
     public DispenseOrderResponse applyPrescriptionPaid(ApplyPrescriptionPaidEventRequest request) {
-        recordInboxIfNew(request.eventId(), request.prescriptionId(), request.traceId());
+        recordInboxIfNew(request.eventId(), request.prescriptionId(), request.traceId(),
+                "PrescriptionPaidEvent", "pharmacy.apply-prescription-paid");
         return dispenseOrderRepository.findByPrescriptionId(request.prescriptionId())
                 .map(existing -> toResponse(existing, items(existing.getId())))
                 .orElseGet(() -> createWaitingOrder(request));
     }
 
-    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId) {
+    private void recordInboxIfNew(String eventId, Long aggregateId, String traceId,
+            String eventType, String handlerName) {
         if (eventId == null || eventId.isBlank() || inboxEventRepository.existsByEventId(eventId)) {
             return;
         }
         InboxEvent inbox = new InboxEvent();
         inbox.setEventId(eventId);
-        inbox.setEventType("PrescriptionPaidEvent");
-        inbox.setHandlerName("pharmacy.apply-prescription-paid");
-        inbox.setSourceService("prescription-service");
+        inbox.setEventType(eventType);
+        inbox.setHandlerName(handlerName);
+        inbox.setSourceService(eventType.startsWith("Refund") ? "billing-service" : "prescription-service");
         inbox.setAggregateId(String.valueOf(aggregateId));
         inbox.setAggregateVersion(1);
         inbox.setStatus(InboxStatus.PROCESSED);
@@ -79,6 +87,10 @@ public class PharmacyApplicationService {
         inbox.setTraceId(traceId);
         inbox.setManualSkip(false);
         inboxEventRepository.save(inbox);
+    }
+
+    private boolean isDuplicateEvent(String eventId) {
+        return eventId != null && !eventId.isBlank() && inboxEventRepository.existsByEventId(eventId);
     }
 
     @Transactional(readOnly = true)
@@ -183,6 +195,11 @@ public class PharmacyApplicationService {
         record.setRequestedByStaffId(staffId(currentUser));
         record.setRequestedAt(LocalDateTime.now());
         returnRecordRepository.save(record);
+        BillingRefundResponse refund = billingServiceClient.applyRefund(order.getChargeBillId(), order.getPaidAmount(),
+                request.reason(), String.valueOf(staffId(currentUser)), "PHARMACY_RETURN", record.getId(),
+                "pharmacy-return-" + record.getId(), "pharmacy-return-" + record.getId());
+        requireBillingRefundMatches(order, record, refund);
+        record.setRefundRecordId(refund.id());
         order.setReturnStatus(PharmacyReturnStatus.RETURN_REQUESTED);
         publishPharmacyReturnRequested(order, record);
         return toReturnResponse(record);
@@ -191,19 +208,54 @@ public class PharmacyApplicationService {
     @Transactional
     public PharmacyReturnResponse completeReturn(Long returnId, CurrentUserInfo currentUser,
             CompletePharmacyReturnRequest request) {
-        PharmacyReturnRecord record = returnRecordRepository.findById(returnId)
+        throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                "pharmacy return completion is driven by billing refund terminal events");
+    }
+
+    @Transactional
+    public PharmacyReturnResponse applyRefundTerminal(ApplyRefundTerminalEventRequest request) {
+        if (!"PHARMACY_RETURN".equals(request.businessType())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported pharmacy refund type");
+        }
+        if (isDuplicateEvent(request.eventId())) {
+            return returnRecordRepository.findById(request.businessId())
+                    .map(this::toReturnResponse)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        }
+        recordInboxIfNew(request.eventId(), request.businessId(), request.traceId(),
+                request.eventType(), "pharmacy.apply-refund-terminal");
+        PharmacyReturnRecord record = returnRecordRepository.findById(request.businessId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return completeReturnFromRefundTerminal(record, request);
+    }
+
+    private PharmacyReturnResponse completeReturnFromRefundTerminal(PharmacyReturnRecord record,
+            ApplyRefundTerminalEventRequest request) {
         if (record.getStatus() != PharmacyReturnStatus.RETURN_REQUESTED) {
-            throw new BusinessException(ErrorCode.STATE_CONFLICT);
+            return toReturnResponse(record);
         }
         DispenseOrder order = requireOrder(record.getDispenseOrderId());
-        record.setStatus(PharmacyReturnStatus.RETURNED);
-        record.setRefundRecordId(request == null ? null : request.refundRecordId());
-        record.setCompletedByStaffId(staffId(currentUser));
-        record.setCompletedAt(LocalDateTime.now());
-        order.setReturnStatus(PharmacyReturnStatus.RETURNED);
-        publishPharmacyReturnCompleted(order, record);
-        return toReturnResponse(record);
+        if (!order.getPatientId().equals(request.patientId())
+                || !order.getChargeBillId().equals(request.chargeBillId())
+                || !record.getId().equals(request.businessId())
+                || !record.getRefundRecordId().equals(request.refundId())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "refund event does not belong to pharmacy return");
+        }
+        if ("RefundSucceededEvent".equals(request.eventType())) {
+            record.setStatus(PharmacyReturnStatus.RETURNED);
+            record.setCompletedAt(LocalDateTime.now());
+            order.setReturnStatus(PharmacyReturnStatus.RETURNED);
+            publishPharmacyReturnCompleted(order, record, request);
+            return toReturnResponse(record);
+        }
+        if ("RefundManuallyClosedEvent".equals(request.eventType())) {
+            record.setStatus(PharmacyReturnStatus.MANUAL_CLOSED);
+            record.setCompletedAt(LocalDateTime.now());
+            order.setReturnStatus(PharmacyReturnStatus.MANUAL_CLOSED);
+            publishPharmacyReturnManualClosed(order, record, request);
+            return toReturnResponse(record);
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "unsupported refund terminal event");
     }
 
     @Transactional(readOnly = true)
@@ -264,11 +316,36 @@ public class PharmacyApplicationService {
                 record.getVersion(), "pharmacy.return.requested.v1", payload);
     }
 
-    private void publishPharmacyReturnCompleted(DispenseOrder order, PharmacyReturnRecord record) {
+    private void publishPharmacyReturnCompleted(DispenseOrder order, PharmacyReturnRecord record,
+            ApplyRefundTerminalEventRequest request) {
         Map<String, Object> payload = returnPayload(order, record);
         payload.put("completedAt", record.getCompletedAt().toString());
+        payload.put("sourceEventId", request.eventId());
         outboxEventPublisher.publish("PharmacyReturnCompletedEvent", "PharmacyReturnRecord", record.getId(),
                 record.getVersion(), "pharmacy.return.completed.v1", payload);
+    }
+
+    private void publishPharmacyReturnManualClosed(DispenseOrder order, PharmacyReturnRecord record,
+            ApplyRefundTerminalEventRequest request) {
+        Map<String, Object> payload = returnPayload(order, record);
+        payload.put("completedAt", record.getCompletedAt().toString());
+        payload.put("sourceEventId", request.eventId());
+        outboxEventPublisher.publish("PharmacyReturnManualClosedEvent", "PharmacyReturnRecord", record.getId(),
+                record.getVersion(), "pharmacy.return.manual-closed.v1", payload);
+    }
+
+    private void requireBillingRefundMatches(DispenseOrder order, PharmacyReturnRecord record,
+            BillingRefundResponse refund) {
+        if (refund == null
+                || !order.getChargeBillId().equals(refund.chargeBillId())
+                || !record.getId().equals(refund.businessId())
+                || !"PHARMACY_RETURN".equals(refund.businessType())
+                || !order.getPatientId().equals(refund.patientId())
+                || refund.amount() == null
+                || order.getPaidAmount() == null
+                || refund.amount().compareTo(order.getPaidAmount()) != 0) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "billing refund does not match pharmacy return");
+        }
     }
 
     private Map<String, Object> returnPayload(DispenseOrder order, PharmacyReturnRecord record) {
