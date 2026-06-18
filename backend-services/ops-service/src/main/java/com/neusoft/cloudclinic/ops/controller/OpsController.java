@@ -4,6 +4,7 @@ import com.neusoft.cloudclinic.common.api.Result;
 import com.neusoft.cloudclinic.common.security.CurrentUser;
 import com.neusoft.cloudclinic.common.security.CurrentUserInfo;
 import com.neusoft.cloudclinic.common.security.SecurityConstants;
+import com.neusoft.cloudclinic.ops.dto.OpsActorContext;
 import com.neusoft.cloudclinic.ops.application.OpsAggregationService;
 import com.neusoft.cloudclinic.ops.dto.OpsAggregateResponse;
 import com.neusoft.cloudclinic.ops.dto.OpsCommandRequest;
@@ -37,19 +38,22 @@ public class OpsController {
     @GetMapping("/events/outbox")
     public Result<OpsAggregateResponse> outbox(@CurrentUser CurrentUserInfo currentUser,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId) {
-        return Result.success(aggregationService.aggregate(OpsEventStream.OUTBOX, traceId, tenant(currentUser)));
+        return Result.success(aggregationService.aggregate(OpsEventStream.OUTBOX, traceId,
+                OpsActorContext.fromCurrentUser(currentUser)));
     }
 
     @GetMapping("/events/inbox")
     public Result<OpsAggregateResponse> inbox(@CurrentUser CurrentUserInfo currentUser,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId) {
-        return Result.success(aggregationService.aggregate(OpsEventStream.INBOX, traceId, tenant(currentUser)));
+        return Result.success(aggregationService.aggregate(OpsEventStream.INBOX, traceId,
+                OpsActorContext.fromCurrentUser(currentUser)));
     }
 
     @GetMapping("/events/dead-letters")
     public Result<OpsAggregateResponse> deadLetters(@CurrentUser CurrentUserInfo currentUser,
             @RequestHeader(value = SecurityConstants.X_TRACE_ID, required = false) String traceId) {
-        return Result.success(aggregationService.aggregate(OpsEventStream.DEAD_LETTER, traceId, tenant(currentUser)));
+        return Result.success(aggregationService.aggregate(OpsEventStream.DEAD_LETTER, traceId,
+                OpsActorContext.fromCurrentUser(currentUser)));
     }
 
     @PostMapping("/events/{stream}/{eventId}/replay")
@@ -60,7 +64,7 @@ public class OpsController {
             @PathVariable Long eventId,
             @Valid @RequestBody OpsCommandRequest request) {
         return Result.success(aggregationService.replay(parseStream(stream), eventId, request, traceId,
-                idempotencyKey));
+                idempotencyKey, OpsActorContext.fromCurrentUser(currentUser)));
     }
 
     @PostMapping("/events/{stream}/{eventId}/skip")
@@ -71,11 +75,7 @@ public class OpsController {
             @PathVariable Long eventId,
             @Valid @RequestBody OpsCommandRequest request) {
         return Result.success(aggregationService.skip(parseStream(stream), eventId, request, traceId,
-                idempotencyKey));
-    }
-
-    private String tenant(CurrentUserInfo currentUser) {
-        return currentUser == null ? null : currentUser.getTenant();
+                idempotencyKey, OpsActorContext.fromCurrentUser(currentUser)));
     }
 
     private OpsEventStream parseStream(String stream) {

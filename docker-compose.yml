@@ -154,6 +154,9 @@ services:
 
   ops-service:
     <<: *maven-service
+    environment:
+      <<: *common-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/his_ops?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
     command: ["mvn", "-pl", "ops-service", "-am", "spring-boot:run", "-DskipTests"]
     ports: ["8114:8114"]
 

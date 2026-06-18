@@ -180,8 +180,9 @@
 结果：新增 common-lib `EventOpsApplicationService` 与 DTO，支持 outbox/inbox/dead-letter 明细查询，以及 handler 级 replay/skip；skip/replay 命令支持 `subscriberService`、`handlerName`、`archiveImpact`、`skipReason`，outbox handler 命令按 `eventId + subscriberService + handlerName` 定位 delivery，inbox 命令按记录及 handlerName 校验后治理。ai-service、medical-record-service、notification-service 新增 service-token 保护的内部 ops controller，路径分别为 `/api/internal/ai/ops`、`/api/internal/medical-record/ops`、`/api/internal/notification/ops`；notification-service 安全配置放行新的内部 ops 路径；ops-service 聚合命令 DTO 已包含新增治理字段并继续透传下游。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl common-lib -Dtest=EventOpsApplicationServiceTest,InboxEventTest test` 通过 49 个用例；执行 `mvn -pl ops-service,notification-service -am test` 通过，ops-service 10 个用例、notification-service 30 个用例失败 0 个；执行 `mvn -pl ai-service,medical-record-service,notification-service -am test` 通过，medical-record-service 19 个用例、ai-service 19 个用例、notification-service 31 个用例失败 0 个，H2 + Flyway 验证 ai/medical-record 新 inbox 复合唯一迁移可执行。
 
-### R27 NEW ops-service 独立持久化审计
-任务：新增 `his_ops` schema/Flyway、docker-compose 配置和实体/仓库，持久化运维查询、重放/跳过审计、目标服务健康快照。
+### R27 PASSED ops-service 独立持久化审计
+结果：v27 已为 ops-service 补齐独立 `his_ops` 持久化能力。新增 JPA/Flyway/MySQL/H2 依赖、`his_ops` datasource/Flyway 配置和 `V1_0_0__ops_schema.sql`，创建 `ops_query_audit`、`ops_command_audit`、`ops_target_health_snapshot` 三张表；docker-compose 为 ops-service 配置 `SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/his_ops...`。新增 ops-service 本地审计实体、仓库和 `OpsAuditService`，外部 `/api/ops/**` 与内部 `/api/internal/ops/**` 查询 outbox/inbox/dead-letter 时持久化运维查询审计和每个目标服务健康快照，replay/skip 时持久化目标服务、stream、eventId、handler/subscriber、operator/service actor、tenant、traceId、idempotency key、请求 JSON 和下游结果 JSON；现有 REST 响应契约保持不变。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl ops-service -am test` 通过，ops-service 13 个用例失败 0 个；新增 `OpsSchemaMigrationTest` 使用 H2 + Flyway 验证 `his_ops` schema 及三张审计表可迁移，新增 `OpsAuditIntegrationTest` 验证聚合查询写入 query audit/target health snapshot、skip 命令写入 handler 级 command audit。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS。
 
 ### R28 NEW R4/R5 写接口统一幂等
 任务：AI 调用、AI 流式会话、通知投递、病历保存/归档、ops replay/skip 等写接口强制 `Idempotency-Key` 并落表，重复请求返回原响应，不同请求体冲突。

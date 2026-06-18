@@ -1,10 +1,13 @@
 package com.neusoft.cloudclinic.ops.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import com.neusoft.cloudclinic.common.security.ServiceTokenProperties;
 import com.neusoft.cloudclinic.common.security.ServiceTokenProvider;
 import com.neusoft.cloudclinic.ops.config.OpsTargetProperties;
+import com.neusoft.cloudclinic.ops.dto.OpsActorContext;
 import com.neusoft.cloudclinic.ops.dto.OpsDownstreamStatus;
 import com.neusoft.cloudclinic.ops.dto.OpsEventStream;
 import com.neusoft.cloudclinic.ops.infrastructure.OpsDownstreamClient;
@@ -18,14 +21,18 @@ class OpsAggregationServiceTest {
     void aggregateMarksResponseDegradedWhenAnyTargetFails() {
         OpsTargetProperties properties = new OpsTargetProperties();
         properties.setTargets(List.of(target("billing-service", "http://127.0.0.1:9")));
+        OpsAuditService auditService = mock(OpsAuditService.class);
         OpsAggregationService service = new OpsAggregationService(properties,
-                new OpsDownstreamClient(RestClient.builder(), new ServiceTokenProvider(tokenProperties())));
+                new OpsDownstreamClient(RestClient.builder(), new ServiceTokenProvider(tokenProperties())),
+                auditService);
 
-        var response = service.aggregate(OpsEventStream.DEAD_LETTER, "trace", null);
+        OpsActorContext actor = new OpsActorContext("ACCOUNT", "7", "ADMIN", "tenant-a");
+        var response = service.aggregate(OpsEventStream.DEAD_LETTER, "trace", actor);
 
         assertThat(response.degraded()).isTrue();
         assertThat(response.services()).hasSize(1);
         assertThat(response.services().get(0).status()).isEqualTo(OpsDownstreamStatus.DEGRADED);
+        verify(auditService).recordAggregate(OpsEventStream.DEAD_LETTER, "trace", actor, response);
     }
 
     private OpsTargetProperties.Target target(String serviceName, String baseUrl) {

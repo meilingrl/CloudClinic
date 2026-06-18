@@ -4,6 +4,21 @@ server:
 spring:
   application:
     name: ops-service
+  datasource:
+    url: jdbc:mysql://localhost:3306/his_ops?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  flyway:
+    enabled: true
+    create-schemas: true
+    schemas: his_ops
+    default-schema: his_ops
+    locations: classpath:db/migration
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
 
 cloudclinic:
   jwt:

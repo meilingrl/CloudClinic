@@ -3,6 +3,7 @@ package com.neusoft.cloudclinic.ops.application;
 import com.neusoft.cloudclinic.common.api.ErrorCode;
 import com.neusoft.cloudclinic.common.exception.BusinessException;
 import com.neusoft.cloudclinic.ops.config.OpsTargetProperties;
+import com.neusoft.cloudclinic.ops.dto.OpsActorContext;
 import com.neusoft.cloudclinic.ops.dto.OpsAggregateResponse;
 import com.neusoft.cloudclinic.ops.dto.OpsCommandRequest;
 import com.neusoft.cloudclinic.ops.dto.OpsCommandResponse;
@@ -16,35 +17,45 @@ public class OpsAggregationService {
 
     private final OpsTargetProperties properties;
     private final OpsDownstreamClient downstreamClient;
+    private final OpsAuditService auditService;
 
-    public OpsAggregationService(OpsTargetProperties properties, OpsDownstreamClient downstreamClient) {
+    public OpsAggregationService(OpsTargetProperties properties, OpsDownstreamClient downstreamClient,
+            OpsAuditService auditService) {
         this.properties = properties;
         this.downstreamClient = downstreamClient;
+        this.auditService = auditService;
     }
 
-    public OpsAggregateResponse aggregate(OpsEventStream stream, String traceId, String tenant) {
-        return OpsAggregateResponse.of(stream, properties.getTargets().stream()
-                .map(target -> downstreamClient.fetch(target, stream, traceId, tenant))
+    public OpsAggregateResponse aggregate(OpsEventStream stream, String traceId, OpsActorContext actor) {
+        OpsAggregateResponse response = OpsAggregateResponse.of(stream, properties.getTargets().stream()
+                .map(target -> downstreamClient.fetch(target, stream, traceId, actor.tenant()))
                 .toList());
+        auditService.recordAggregate(stream, traceId, actor, response);
+        return response;
     }
 
     public OpsCommandResponse replay(OpsEventStream stream, Long eventId, OpsCommandRequest request,
-            String traceId, String idempotencyKey) {
-        return command(stream, eventId, "replay", request, traceId, idempotencyKey);
+            String traceId, String idempotencyKey, OpsActorContext actor) {
+        return command(stream, eventId, "replay", request, traceId, idempotencyKey, actor);
     }
 
     public OpsCommandResponse skip(OpsEventStream stream, Long eventId, OpsCommandRequest request,
-            String traceId, String idempotencyKey) {
-        return command(stream, eventId, "skip", request, traceId, idempotencyKey);
+            String traceId, String idempotencyKey, OpsActorContext actor) {
+        return command(stream, eventId, "skip", request, traceId, idempotencyKey, actor);
     }
 
     private OpsCommandResponse command(OpsEventStream stream, Long eventId, String action, OpsCommandRequest request,
-            String traceId, String idempotencyKey) {
+            String traceId, String idempotencyKey, OpsActorContext actor) {
         OpsTargetProperties.Target target = findTarget(request.serviceName());
+        OpsCommandResponse response;
         if (!target.isEnabled()) {
-            return OpsCommandResponse.degraded(target.getServiceName(), stream, eventId, action, "target disabled");
+            response = OpsCommandResponse.degraded(target.getServiceName(), stream, eventId, action,
+                    "target disabled");
+        } else {
+            response = downstreamClient.command(target, stream, eventId, action, request, traceId, idempotencyKey);
         }
-        return downstreamClient.command(target, stream, eventId, action, request, traceId, idempotencyKey);
+        auditService.recordCommand(stream, eventId, action, request, traceId, idempotencyKey, actor, response);
+        return response;
     }
 
     private OpsTargetProperties.Target findTarget(String serviceName) {
