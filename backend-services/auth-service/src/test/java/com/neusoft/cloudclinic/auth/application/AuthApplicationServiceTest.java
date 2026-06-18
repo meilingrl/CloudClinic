@@ -55,6 +55,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -113,6 +114,98 @@ class AuthApplicationServiceTest {
         assertThat(response.getAccessToken()).isEqualTo("access-token");
         assertThat(response.getRefreshToken()).isNotBlank();
         assertThat(response.getActiveRole()).isEqualTo("DOCTOR");
+    }
+
+    @Test
+    void loginSupportsStaffLoginTypeAndRequestedActiveRole() {
+        UserAccount account = activeAccount();
+        account.setRoles(Set.of("DOCTOR", "ADMIN"));
+        LoginRequest request = new LoginRequest();
+        request.setUsername("doctor_demo");
+        request.setPassword("password");
+        request.setLoginType("STAFF");
+        request.setActiveRole("ADMIN");
+
+        when(userAccountRepository.findByUsername("doctor_demo")).thenReturn(Optional.of(account));
+        when(passwordEncoder.matches("password", "hash")).thenReturn(true);
+        when(roleDefinitionRepository.findByRoleCode("ADMIN")).thenReturn(Optional.of(enabledRole("ADMIN")));
+        when(refreshTokenRepository.save(any(RefreshToken.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(jwtTokenProvider.generateAccessToken(any(), any(), any(), any(), any(), any(), any(), any(),
+                anyLong(), anyLong()))
+                .thenReturn("admin-access-token");
+
+        LoginResponse response = service.login(request);
+
+        assertThat(response.getActiveRole()).isEqualTo("ADMIN");
+        assertThat(account.getDefaultRole()).isEqualTo("DOCTOR");
+        verify(jwtTokenProvider).generateAccessToken(eq(1L), eq("ADMIN"), any(), any(), any(), any(), any(), any(),
+                anyLong(), anyLong());
+    }
+
+    @Test
+    void loginRejectsUnboundRequestedActiveRole() {
+        UserAccount account = activeAccount();
+        LoginRequest request = new LoginRequest();
+        request.setUsername("doctor_demo");
+        request.setPassword("password");
+        request.setLoginType("STAFF");
+        request.setActiveRole("ADMIN");
+
+        when(userAccountRepository.findByUsername("doctor_demo")).thenReturn(Optional.of(account));
+        when(passwordEncoder.matches("password", "hash")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.login(request))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.FORBIDDEN);
+        verify(refreshTokenRepository, never()).save(any(RefreshToken.class));
+    }
+
+    @Test
+    void loginSupportsPatientLoginTypeForPatientRoleOnly() {
+        UserAccount account = activeAccount();
+        account.setRoles(Set.of("PATIENT", "DOCTOR"));
+        account.setPatientId(100L);
+        LoginRequest request = new LoginRequest();
+        request.setUsername("doctor_demo");
+        request.setPassword("password");
+        request.setLoginType("PATIENT");
+        request.setActiveRole("PATIENT");
+
+        when(userAccountRepository.findByUsername("doctor_demo")).thenReturn(Optional.of(account));
+        when(passwordEncoder.matches("password", "hash")).thenReturn(true);
+        when(roleDefinitionRepository.findByRoleCode("PATIENT")).thenReturn(Optional.of(enabledRole("PATIENT")));
+        when(refreshTokenRepository.save(any(RefreshToken.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(jwtTokenProvider.generateAccessToken(any(), any(), any(), any(), any(), any(), any(), any(),
+                anyLong(), anyLong()))
+                .thenReturn("patient-access-token");
+
+        LoginResponse response = service.login(request);
+
+        assertThat(response.getActiveRole()).isEqualTo("PATIENT");
+        verify(jwtTokenProvider).generateAccessToken(eq(1L), eq("PATIENT"), any(), any(), any(), any(), any(),
+                any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void loginRejectsPatientRoleForStaffLoginType() {
+        UserAccount account = activeAccount();
+        account.setRoles(Set.of("PATIENT", "DOCTOR"));
+        account.setPatientId(100L);
+        LoginRequest request = new LoginRequest();
+        request.setUsername("doctor_demo");
+        request.setPassword("password");
+        request.setLoginType("STAFF");
+        request.setActiveRole("PATIENT");
+
+        when(userAccountRepository.findByUsername("doctor_demo")).thenReturn(Optional.of(account));
+        when(passwordEncoder.matches("password", "hash")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.login(request))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.FORBIDDEN);
+        verify(refreshTokenRepository, never()).save(any(RefreshToken.class));
     }
 
     @Test

@@ -171,8 +171,9 @@
 结果：v23 已在 api-gateway 的 JWT 本地验签后增加 auth-service 当前版本校验：网关通过 service token 调用 `POST /api/internal/auth/token-version/validate`，auth-service 按当前账号状态、角色、租户、`permissionsVersion` 和 `tokenVersion` 拒绝旧 token，旧权限版本返回 `PERMISSION_VERSION_EXPIRED`，旧 token 版本返回 `TOKEN_REVOKED`，校验通过后才放行下游。所有服务的 `ServiceTokenGuard` 统一改为校验 service token claim `traceId` 与请求 `X-Trace-Id` 一致，缺失或不一致均按 `SERVICE_AUTH_REQUIRED` 拒绝；内部 controller 均把 `X-Trace-Id` 传入 guard，已有 service-token HTTP client 继续使用同一 traceId 生成 token 并写入请求头。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl auth-service,api-gateway -am test` 通过，auth-service 100 个用例、api-gateway 57 个用例失败 0 个；新增测试覆盖 auth-service token version/permissions version/角色租户失效、内部 token-version validate 入口 scope 与 traceId、网关旧 permissionsVersion 拒绝、service token traceId 行为契约和 ai guard mismatch。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
 
-### R25 NEW 正式登录类型、activeRole 与前端认证恢复分层
-任务：`/api/auth/login` 支持 `loginType` 和 `activeRole`；前端 auth/patient compat client 分层，启动恢复调用 `/api/auth/me` 与 `/api/auth/permissions`，logout 调后端撤销 refresh token。
+### R25 PASSED 正式登录类型、activeRole 与前端认证恢复分层
+结果：v24 已让 auth-service 的 `POST /api/auth/login` 支持 `loginType` 与登录时选择 `activeRole`：`STAFF` 登录只能选择非 `PATIENT` 的已绑定角色，`PATIENT` 登录只能选择 `PATIENT` 且账号具备患者身份；未传 `activeRole` 时继续兼容账号默认角色，登录选角色不改写默认角色。前端 API 层拆分正式 `authApi` 与患者兼容 `patientCompatApi`，患者兼容登录只走 `/api/patient/login`，正式员工登录走 `/api/auth/login` 并显式携带 `loginType=STAFF` 和 `activeRole`。前端 auth store 不再用本地缓存推断会话事实，启动恢复、登录后和切换角色后均调用 `/api/auth/me` 与 `/api/auth/permissions` 重新组装账号、角色、权限、`permissionsVersion` 与 `tokenVersion`；恢复失败即清理本地会话。退出登录改为先调用 `/api/auth/logout` 触发后端 refresh token 撤销，失败后也清理本地会话。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl auth-service -am test` 通过，auth-service 104 个用例失败 0 个；新增/更新测试覆盖 staff 登录选 activeRole、患者登录类型约束、员工登录拒绝 PATIENT activeRole、未绑定角色拒绝和 controller 绑定 `loginType/activeRole`。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
 
 ### R26 NEW Inbox handler 级唯一键与 ops 内部治理端点
 任务：将 Inbox 唯一维度改为 `eventId + handlerName`，补齐 ai/medical-record/notification 等服务内部 ops outbox/inbox/dead-letter 查询、handler 级 replay/skip，命令包含 `subscriberService/handlerName/archiveImpact/skipReason`。

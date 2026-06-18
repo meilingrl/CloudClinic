@@ -15,13 +15,22 @@ export function mockLogin(role: RoleCode): LoginResponse {
   return {
     accessToken: `mock-token-${role.toLowerCase()}`,
     refreshToken: `mock-refresh-${role.toLowerCase()}`,
+    tokenType: 'Bearer',
+    expiresIn: 1800,
     activeRole: role,
     roles: roleOptions.map((item) => item.code),
     accountId: option.account,
     displayName: option.label.replace('端', '演示账号'),
+    username: option.account,
     patientId: role === 'PATIENT' ? 'P20260617001' : undefined,
     staffId: role !== 'PATIENT' ? `S-${role}` : undefined,
     departmentId: role === 'DOCTOR' ? 'D-RESP' : undefined,
+    profileId: role === 'PATIENT' ? 'PF-1001' : undefined,
+    tenant: 'default',
+    accountStatus: 'ACTIVE',
+    permissions: ['auth.me', 'auth.permissions'],
+    permissionsVersion: 1,
+    tokenVersion: 0,
   }
 }
 

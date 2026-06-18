@@ -56,7 +56,7 @@ function openDetail(item: WorkItem) {
 }
 
 async function logout() {
-  auth.logout()
+  await auth.logout()
   await router.push('/login')
 }
 </script>

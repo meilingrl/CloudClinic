@@ -2,6 +2,7 @@ package com.neusoft.cloudclinic.auth.controller;
 
 import com.neusoft.cloudclinic.auth.application.AuthApplicationService;
 import com.neusoft.cloudclinic.auth.dto.CurrentUserResponse;
+import com.neusoft.cloudclinic.auth.dto.LoginRequest;
 import com.neusoft.cloudclinic.auth.dto.LoginResponse;
 import com.neusoft.cloudclinic.auth.dto.PermissionResponse;
 import com.neusoft.cloudclinic.auth.dto.RefreshResponse;
@@ -13,6 +14,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -73,7 +75,9 @@ class AuthControllerTest {
                         .content(json("""
                                 {
                                   "username": "doctor",
-                                  "password": "pass"
+                                  "password": "pass",
+                                  "loginType": "STAFF",
+                                  "activeRole": "DOCTOR"
                                 }
                                 """)))
                 .andExpect(status().isOk())
@@ -81,7 +85,10 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.data.accessToken").value("access"))
                 .andExpect(jsonPath("$.data.activeRole").value("DOCTOR"));
 
-        verify(authApplicationService).login(any());
+        ArgumentCaptor<LoginRequest> requestCaptor = ArgumentCaptor.forClass(LoginRequest.class);
+        verify(authApplicationService).login(requestCaptor.capture());
+        assertThat(requestCaptor.getValue().getLoginType()).isEqualTo("STAFF");
+        assertThat(requestCaptor.getValue().getActiveRole()).isEqualTo("DOCTOR");
         mockMvc.perform(get("/api/auth/login"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(result -> assertThat(result.getResolvedException())

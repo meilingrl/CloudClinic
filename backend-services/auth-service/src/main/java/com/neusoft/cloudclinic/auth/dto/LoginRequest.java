@@ -10,6 +10,10 @@ public class LoginRequest {
     @NotBlank
     private String password;
 
+    private String loginType;
+
+    private String activeRole;
+
     public String getUsername() {
         return username;
     }
@@ -24,5 +28,21 @@ public class LoginRequest {
 
     public void setPassword(String password) {
         this.password = password;
+    }
+
+    public String getLoginType() {
+        return loginType;
+    }
+
+    public void setLoginType(String loginType) {
+        this.loginType = loginType;
+    }
+
+    public String getActiveRole() {
+        return activeRole;
+    }
+
+    public void setActiveRole(String activeRole) {
+        this.activeRole = activeRole;
     }
 }

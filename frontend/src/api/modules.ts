@@ -1,9 +1,13 @@
 import { gatewayUrl, request } from './client'
 import { mockLogin, notifications, workItems } from './mock'
 import type {
+  AuthMeResponse,
   AiStreamSession,
   LoginResponse,
   NotificationItem,
+  PermissionResponse,
+  PatientLoginResponse,
+  PatientInfoResponse,
   RoleCode,
   WorkItem,
 } from './types'
@@ -51,22 +55,73 @@ function mockNotificationResponse(item: NotificationItem): NotificationResponse 
   }
 }
 
+function mockRoleFromStorage(): RoleCode {
+  const role = localStorage.getItem('clinic.role') as RoleCode | null
+  return role ?? 'DOCTOR'
+}
+
 export const authApi = {
-  login(role: RoleCode, username: string, password: string) {
+  login(payload: { username: string; password: string; loginType?: 'STAFF' | 'PATIENT'; activeRole?: RoleCode }) {
     return request<LoginResponse>(
       {
-        url: role === 'PATIENT' ? '/api/patient/login' : '/api/auth/login',
+        url: '/api/auth/login',
         method: 'post',
-        data: role === 'PATIENT' ? { username, password } : { username, password, loginType: 'STAFF', activeRole: role },
+        data: payload,
       },
-      () => mockLogin(role),
+      () => mockLogin(payload.activeRole ?? 'DOCTOR'),
     )
   },
   switchRole(role: RoleCode) {
     return request<LoginResponse>({ url: '/api/auth/switch-role', method: 'post', data: { activeRole: role } }, () => mockLogin(role))
   },
   me() {
-    return request<LoginResponse>({ url: '/api/auth/me', method: 'get' }, () => mockLogin('DOCTOR'))
+    return request<AuthMeResponse>({ url: '/api/auth/me', method: 'get' }, () => {
+      const session = mockLogin(mockRoleFromStorage())
+      return {
+        accountId: session.accountId ?? 'local-account',
+        username: session.username ?? 'demo',
+        activeRole: session.activeRole,
+        roles: session.roles,
+        patientId: session.patientId,
+        staffId: session.staffId,
+        departmentId: session.departmentId,
+        profileId: session.profileId,
+        tenant: session.tenant,
+        accountStatus: session.accountStatus,
+        permissionsVersion: session.permissionsVersion ?? 1,
+        tokenVersion: session.tokenVersion ?? 0,
+      }
+    })
+  },
+  permissions() {
+    return request<PermissionResponse>({ url: '/api/auth/permissions', method: 'get' }, () => {
+      const session = mockLogin(mockRoleFromStorage())
+      return {
+        activeRole: session.activeRole,
+        permissions: session.permissions ?? ['auth.me', 'auth.permissions'],
+        permissionsVersion: session.permissionsVersion ?? 1,
+      }
+    })
+  },
+  logout() {
+    return request<void>({ url: '/api/auth/logout', method: 'post' })
+  },
+}
+
+export const patientCompatApi = {
+  login(username: string, password: string) {
+    return request<PatientLoginResponse>(
+      { url: '/api/patient/login', method: 'post', data: { username, password } },
+      () => ({
+        ...mockLogin('PATIENT'),
+        patientId: 'P20260617001',
+        profileStatus: 'COMPLETE',
+        profileCompletionHints: [],
+      }),
+    )
+  },
+  info() {
+    return request<PatientInfoResponse>({ url: '/api/patient/info', method: 'get' })
   },
 }
 

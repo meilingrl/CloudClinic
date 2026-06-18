@@ -18,13 +18,61 @@ export interface ApiResult<T> {
 export interface LoginResponse {
   accessToken: string
   refreshToken?: string
+  tokenType?: string
+  expiresIn?: number
   activeRole: RoleCode
   roles: RoleCode[]
-  accountId: string
-  displayName: string
-  patientId?: string
-  staffId?: string
-  departmentId?: string
+  accountId?: string
+  displayName?: string
+  username?: string
+  patientId?: string | number
+  staffId?: string | number
+  departmentId?: string | number
+  profileId?: string | number
+  tenant?: string
+  accountStatus?: string
+  permissions?: string[]
+  permissionsVersion?: number
+  tokenVersion?: number
+}
+
+export interface AuthMeResponse {
+  accountId: string | number
+  username: string
+  activeRole: RoleCode
+  roles: RoleCode[]
+  patientId?: string | number
+  staffId?: string | number
+  departmentId?: string | number
+  profileId?: string | number
+  tenant?: string
+  accountStatus?: string
+  permissionsVersion: number
+  tokenVersion: number
+}
+
+export interface PermissionResponse {
+  activeRole: RoleCode
+  permissions: string[]
+  permissionsVersion: number
+}
+
+export interface PatientLoginResponse extends LoginResponse {
+  patientId: string | number
+  profileStatus?: string
+  profileCompletionHints?: string[]
+}
+
+export interface PatientInfoResponse {
+  patientId: string | number
+  patientNo?: string
+  realName?: string
+  phone?: string
+  status?: string
+  profileStatus?: string
+  accountBindingStatus?: string
+  profileVersion?: number
+  registrationHint?: string
 }
 
 export interface WorkItem {

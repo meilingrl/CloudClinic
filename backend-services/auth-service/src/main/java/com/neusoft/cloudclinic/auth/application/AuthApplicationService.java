@@ -47,6 +47,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -57,6 +58,9 @@ public class AuthApplicationService {
 
     private static final String TOKEN_TYPE = "Bearer";
     private static final String PERMISSION_CHANGED_EVENT = "PermissionChangedEvent";
+    private static final String LOGIN_TYPE_STAFF = "STAFF";
+    private static final String LOGIN_TYPE_PATIENT = "PATIENT";
+    private static final String PATIENT_ROLE = "PATIENT";
 
     private final UserAccountRepository userAccountRepository;
     private final RoleDefinitionRepository roleDefinitionRepository;
@@ -99,7 +103,7 @@ public class AuthApplicationService {
             throw new BusinessException(ErrorCode.AUTH_REQUIRED);
         }
         ensureActive(account);
-        String activeRole = resolveDefaultRole(account);
+        String activeRole = resolveLoginRole(account, request);
         ensureRoleEnabled(activeRole);
         RefreshToken refreshToken = createRefreshToken(account);
 
@@ -398,6 +402,38 @@ public class AuthApplicationService {
                 .sorted()
                 .findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.STATE_CONFLICT));
+    }
+
+    private String resolveLoginRole(UserAccount account, LoginRequest request) {
+        String requestedRole = normalize(request.getActiveRole());
+        String activeRole = requestedRole == null ? resolveDefaultRole(account) : requestedRole;
+        if (!account.hasRole(activeRole)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        String loginType = normalize(request.getLoginType());
+        if (loginType == null) {
+            return activeRole;
+        }
+        if (LOGIN_TYPE_PATIENT.equals(loginType)) {
+            if (!PATIENT_ROLE.equals(activeRole) || account.getPatientId() == null) {
+                throw new BusinessException(ErrorCode.FORBIDDEN);
+            }
+            return activeRole;
+        }
+        if (LOGIN_TYPE_STAFF.equals(loginType)) {
+            if (PATIENT_ROLE.equals(activeRole)) {
+                throw new BusinessException(ErrorCode.FORBIDDEN);
+            }
+            return activeRole;
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "loginType must be STAFF or PATIENT");
+    }
+
+    private String normalize(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim().toUpperCase(Locale.ROOT);
     }
 
     private void ensureRoleEnabled(String roleCode) {
