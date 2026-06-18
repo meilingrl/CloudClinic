@@ -3,11 +3,14 @@ package com.neusoft.cloudclinic.billing.controller;
 import com.neusoft.cloudclinic.billing.application.BillingApplicationService;
 import com.neusoft.cloudclinic.billing.domain.BillingBusinessType;
 import com.neusoft.cloudclinic.billing.domain.ChargeBillStatus;
+import com.neusoft.cloudclinic.billing.domain.InvoiceStatus;
 import com.neusoft.cloudclinic.billing.domain.RefundStatus;
 import com.neusoft.cloudclinic.billing.dto.ApplyRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ApproveRefundRequest;
 import com.neusoft.cloudclinic.billing.dto.ChargeBillResponse;
 import com.neusoft.cloudclinic.billing.dto.CloseRefundRequest;
+import com.neusoft.cloudclinic.billing.dto.InvoiceResponse;
+import com.neusoft.cloudclinic.billing.dto.IssueInvoiceRequest;
 import com.neusoft.cloudclinic.billing.dto.PayChargeBillRequest;
 import com.neusoft.cloudclinic.billing.dto.PaymentResponse;
 import com.neusoft.cloudclinic.billing.dto.RefundResponse;
@@ -213,6 +216,65 @@ class BillingControllerTest {
         verify(billingApplicationService, never()).closeFailedRefund(eq(203L), any());
     }
 
+    @Test
+    void issueInvoiceBindsCurrentOperatorBillIdAndBody() throws Exception {
+        when(billingApplicationService.issueInvoiceForOperator(eq(CurrentUserResolverConfig.CASHIER_USER), eq(99L),
+                any())).thenReturn(invoice(301L, 99L));
+
+        mockMvc.perform(post("/api/billing/charge-bills/99/invoices")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"operatorId\":\"client\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(301));
+
+        verify(billingApplicationService).issueInvoiceForOperator(eq(CurrentUserResolverConfig.CASHIER_USER),
+                eq(99L), argThat((IssueInvoiceRequest request) ->
+                        request != null && "client".equals(request.operatorId())));
+        verify(billingApplicationService, never()).issueInvoice(eq(99L), any());
+    }
+
+    @Test
+    void listInvoicesBindsCurrentOperatorAndBillId() throws Exception {
+        when(billingApplicationService.listInvoicesForOperator(CurrentUserResolverConfig.CASHIER_USER, 99L))
+                .thenReturn(List.of(invoice(301L, 99L)));
+
+        mockMvc.perform(get("/api/billing/charge-bills/99/invoices")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(301));
+
+        verify(billingApplicationService).listInvoicesForOperator(CurrentUserResolverConfig.CASHIER_USER, 99L);
+        verify(billingApplicationService, never()).listInvoices(99L);
+    }
+
+    @Test
+    void reprintInvoiceBindsCurrentOperatorAndInvoiceId() throws Exception {
+        when(billingApplicationService.reprintInvoiceForOperator(CurrentUserResolverConfig.CASHIER_USER, 301L))
+                .thenReturn(invoice(301L, 99L));
+
+        mockMvc.perform(post("/api/billing/invoices/301/reprint")
+                        .header("Authorization", CurrentUserResolverConfig.CASHIER_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(301));
+
+        verify(billingApplicationService).reprintInvoiceForOperator(CurrentUserResolverConfig.CASHIER_USER, 301L);
+        verify(billingApplicationService, never()).reprintInvoice(301L);
+    }
+
+    @Test
+    void adminCanAccessInvoiceEndpoint() throws Exception {
+        when(billingApplicationService.listInvoicesForOperator(CurrentUserResolverConfig.ADMIN_USER, 99L))
+                .thenReturn(List.of(invoice(301L, 99L)));
+
+        mockMvc.perform(get("/api/billing/charge-bills/99/invoices")
+                        .header("Authorization", CurrentUserResolverConfig.ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(301));
+
+        verify(billingApplicationService).listInvoicesForOperator(CurrentUserResolverConfig.ADMIN_USER, 99L);
+    }
+
     private ChargeBillResponse chargeBill() {
         return new ChargeBillResponse(99L, "BILL99", BillingBusinessType.REGISTRATION, 10L, 7L,
                 new BigDecimal("20.00"), BigDecimal.ZERO, ChargeBillStatus.UNPAID, null, 0L);
@@ -228,6 +290,11 @@ class BillingControllerTest {
         return new RefundResponse(id, "RF" + id, 99L, 100L, BillingBusinessType.REGISTRATION, 10L, 7L,
                 new BigDecimal("5.00"), status, "退费", null, null, null, LocalDateTime.now(),
                 null, null, 0L);
+    }
+
+    private InvoiceResponse invoice(Long id, Long chargeBillId) {
+        LocalDateTime now = LocalDateTime.now();
+        return new InvoiceResponse(id, "INV" + id, chargeBillId, InvoiceStatus.ISSUED, now, 1, now, 0L);
     }
 
     @TestConfiguration

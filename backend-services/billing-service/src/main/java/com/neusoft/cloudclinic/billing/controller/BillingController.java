@@ -86,19 +86,22 @@ public class BillingController {
     }
 
     @PostMapping("/charge-bills/{chargeBillId}/invoices")
-    public Result<InvoiceResponse> issueInvoice(@PathVariable Long chargeBillId,
+    public Result<InvoiceResponse> issueInvoice(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long chargeBillId,
             @Valid @RequestBody(required = false) IssueInvoiceRequest request) {
-        return Result.success(billingApplicationService.issueInvoice(chargeBillId, request));
+        return Result.success(billingApplicationService.issueInvoiceForOperator(currentUser, chargeBillId, request));
     }
 
     @GetMapping("/charge-bills/{chargeBillId}/invoices")
-    public Result<List<InvoiceResponse>> listInvoices(@PathVariable Long chargeBillId) {
-        return Result.success(billingApplicationService.listInvoices(chargeBillId));
+    public Result<List<InvoiceResponse>> listInvoices(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long chargeBillId) {
+        return Result.success(billingApplicationService.listInvoicesForOperator(currentUser, chargeBillId));
     }
 
     @PostMapping("/invoices/{invoiceId}/reprint")
-    public Result<InvoiceResponse> reprintInvoice(@PathVariable Long invoiceId) {
-        return Result.success(billingApplicationService.reprintInvoice(invoiceId));
+    public Result<InvoiceResponse> reprintInvoice(@CurrentUser CurrentUserInfo currentUser,
+            @PathVariable Long invoiceId) {
+        return Result.success(billingApplicationService.reprintInvoiceForOperator(currentUser, invoiceId));
     }
 
     @PostMapping("/settlements")

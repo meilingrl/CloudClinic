@@ -1,3 +1,4 @@
+com/neusoft/cloudclinic/billing/application/BillingInvoiceAuditingIntegrationTest.class
 com/neusoft/cloudclinic/billing/controller/BillingControllerTest$CurrentUserResolverConfig$1.class
 com/neusoft/cloudclinic/billing/controller/BillingControllerTest$CurrentUserResolverConfig.class
 com/neusoft/cloudclinic/billing/security/ServiceTokenGuardTest.class

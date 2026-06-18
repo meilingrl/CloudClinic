@@ -305,6 +305,13 @@ public class BillingApplicationService {
     }
 
     @Transactional
+    public InvoiceResponse issueInvoiceForOperator(CurrentUserInfo currentUser, Long chargeBillId,
+            IssueInvoiceRequest request) {
+        requireBillingOperator(currentUser);
+        return issueInvoice(chargeBillId, request);
+    }
+
+    @Transactional
     public InvoiceResponse reprintInvoice(Long invoiceId) {
         InvoiceRecord invoice = requireInvoice(invoiceId);
         if (invoice.getStatus() != InvoiceStatus.ISSUED) {
@@ -315,10 +322,22 @@ public class BillingApplicationService {
         return toInvoiceResponse(invoice);
     }
 
+    @Transactional
+    public InvoiceResponse reprintInvoiceForOperator(CurrentUserInfo currentUser, Long invoiceId) {
+        requireBillingOperator(currentUser);
+        return reprintInvoice(invoiceId);
+    }
+
     @Transactional(readOnly = true)
     public List<InvoiceResponse> listInvoices(Long chargeBillId) {
         return invoiceRecordRepository.findByChargeBillIdOrderByCreatedAtDesc(chargeBillId).stream()
                 .map(this::toInvoiceResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<InvoiceResponse> listInvoicesForOperator(CurrentUserInfo currentUser, Long chargeBillId) {
+        requireBillingOperator(currentUser);
+        return listInvoices(chargeBillId);
     }
 
     @Transactional

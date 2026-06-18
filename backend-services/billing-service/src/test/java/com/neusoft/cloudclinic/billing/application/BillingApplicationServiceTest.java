@@ -5,6 +5,7 @@ import com.neusoft.cloudclinic.billing.domain.ChargeBill;
 import com.neusoft.cloudclinic.billing.domain.ChargeBillStatus;
 import com.neusoft.cloudclinic.billing.domain.ChargeItem;
 import com.neusoft.cloudclinic.billing.domain.InvoiceRecord;
+import com.neusoft.cloudclinic.billing.domain.InvoiceStatus;
 import com.neusoft.cloudclinic.billing.domain.PaymentRecord;
 import com.neusoft.cloudclinic.billing.domain.RefundRecord;
 import com.neusoft.cloudclinic.billing.domain.RefundStatus;
@@ -731,6 +732,204 @@ class BillingApplicationServiceTest {
     }
 
     @Test
+    void issueInvoiceForOperatorAllowsCashierAndCreatesInvoice() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+        when(invoiceRecordRepository.findFirstByChargeBillIdAndStatus(99L, InvoiceStatus.ISSUED))
+                .thenReturn(Optional.empty());
+        when(invoiceRecordRepository.save(any(InvoiceRecord.class))).thenAnswer(invocation -> {
+            InvoiceRecord invoice = invocation.getArgument(0);
+            ReflectionTestUtils.setField(invoice, "id", 301L);
+            ReflectionTestUtils.setField(invoice, "version", 0L);
+            return invoice;
+        });
+
+        var response = service.issueInvoiceForOperator(billingOperator("CASHIER", 1001L), 99L,
+                new IssueInvoiceRequest("client"));
+
+        assertThat(response.chargeBillId()).isEqualTo(99L);
+        assertThat(response.printedCount()).isEqualTo(1);
+        verify(chargeBillRepository).findById(99L);
+        verify(invoiceRecordRepository).findFirstByChargeBillIdAndStatus(99L, InvoiceStatus.ISSUED);
+        verify(invoiceRecordRepository).save(argThat(invoice ->
+                invoice.getChargeBillId().equals(99L)
+                        && invoice.getStatus() == InvoiceStatus.ISSUED
+                        && invoice.getPrintedCount() == 1
+                        && invoice.getLastPrintedAt() != null));
+    }
+
+    @Test
+    void issueInvoiceForOperatorAllowsAdminAndReturnsExistingInvoice() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        InvoiceRecord existing = issuedInvoice(301L, 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+        when(invoiceRecordRepository.findFirstByChargeBillIdAndStatus(99L, InvoiceStatus.ISSUED))
+                .thenReturn(Optional.of(existing));
+
+        var response = service.issueInvoiceForOperator(billingOperator("ADMIN", 1002L), 99L,
+                new IssueInvoiceRequest("client"));
+
+        assertThat(response.id()).isEqualTo(301L);
+        assertThat(response.chargeBillId()).isEqualTo(99L);
+        verify(invoiceRecordRepository, never()).save(any(InvoiceRecord.class));
+    }
+
+    @Test
+    void listInvoicesForOperatorAllowsCashierAndReturnsInvoices() {
+        InvoiceRecord invoice = issuedInvoice(301L, 99L);
+        when(invoiceRecordRepository.findByChargeBillIdOrderByCreatedAtDesc(99L)).thenReturn(List.of(invoice));
+
+        var result = service.listInvoicesForOperator(billingOperator("CASHIER", 1001L), 99L);
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).id()).isEqualTo(301L);
+        verify(invoiceRecordRepository).findByChargeBillIdOrderByCreatedAtDesc(99L);
+    }
+
+    @Test
+    void reprintInvoiceForOperatorAllowsCashierAndUpdatesPrintFields() {
+        InvoiceRecord invoice = issuedInvoice(301L, 99L);
+        LocalDateTime previousPrintedAt = invoice.getLastPrintedAt();
+        when(invoiceRecordRepository.findById(301L)).thenReturn(Optional.of(invoice));
+
+        var response = service.reprintInvoiceForOperator(billingOperator("CASHIER", 1001L), 301L);
+
+        assertThat(response.printedCount()).isEqualTo(2);
+        assertThat(invoice.getPrintedCount()).isEqualTo(2);
+        assertThat(invoice.getLastPrintedAt()).isNotNull();
+        assertThat(invoice.getLastPrintedAt()).isAfterOrEqualTo(previousPrintedAt);
+    }
+
+    @Test
+    void issueInvoiceForOperatorRejectsNullCurrentUserBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.issueInvoiceForOperator(null, 99L, new IssueInvoiceRequest("client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(invoiceRecordRepository, never()).findFirstByChargeBillIdAndStatus(any(), any());
+        verify(invoiceRecordRepository, never()).save(any(InvoiceRecord.class));
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void issueInvoiceForOperatorRejectsNonBillingRoleBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.issueInvoiceForOperator(userWithRole("PATIENT", 1001L), 99L,
+                new IssueInvoiceRequest("client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(invoiceRecordRepository, never()).findFirstByChargeBillIdAndStatus(any(), any());
+        verify(invoiceRecordRepository, never()).save(any(InvoiceRecord.class));
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void issueInvoiceForOperatorRejectsMissingAccountIdBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.issueInvoiceForOperator(billingOperator("CASHIER", null), 99L,
+                new IssueInvoiceRequest("client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(chargeBillRepository, never()).findById(any());
+        verify(invoiceRecordRepository, never()).findFirstByChargeBillIdAndStatus(any(), any());
+        verify(invoiceRecordRepository, never()).save(any(InvoiceRecord.class));
+        verifyNoInteractions(outboxEventPublisher);
+    }
+
+    @Test
+    void listInvoicesForOperatorRejectsUnauthorizedBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.listInvoicesForOperator(userWithRole("DOCTOR", 1001L), 99L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(invoiceRecordRepository, never()).findByChargeBillIdOrderByCreatedAtDesc(any());
+    }
+
+    @Test
+    void reprintInvoiceForOperatorRejectsUnauthorizedBeforeRepositoryLookup() {
+        assertThatThrownBy(() -> service.reprintInvoiceForOperator(billingOperator("CASHIER", null), 301L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+        verify(invoiceRecordRepository, never()).findById(any());
+    }
+
+    @Test
+    void issueInvoiceForOperatorIgnoresRequestOperatorIdForAuthorizationAndKeepsRule() {
+        ChargeBill bill = paidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+        when(invoiceRecordRepository.findFirstByChargeBillIdAndStatus(99L, InvoiceStatus.ISSUED))
+                .thenReturn(Optional.empty());
+        when(invoiceRecordRepository.save(any(InvoiceRecord.class))).thenAnswer(invocation -> {
+            InvoiceRecord invoice = invocation.getArgument(0);
+            ReflectionTestUtils.setField(invoice, "id", 301L);
+            return invoice;
+        });
+
+        var response = service.issueInvoiceForOperator(billingOperator("CASHIER", 1001L), 99L,
+                new IssueInvoiceRequest("client"));
+
+        assertThat(response.id()).isEqualTo(301L);
+        verify(invoiceRecordRepository).save(any(InvoiceRecord.class));
+    }
+
+    @Test
+    void issueInvoiceForOperatorRejectsUnpaidBillWithStateConflict() {
+        ChargeBill bill = unpaidBill();
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+
+        assertThatThrownBy(() -> service.issueInvoiceForOperator(billingOperator("CASHIER", 1001L), 99L,
+                new IssueInvoiceRequest("client")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        verify(chargeBillRepository).findById(99L);
+        verify(invoiceRecordRepository, never()).findFirstByChargeBillIdAndStatus(any(), any());
+        verify(invoiceRecordRepository, never()).save(any(InvoiceRecord.class));
+    }
+
+    @Test
+    void issueInvoiceForOperatorKeepsRefundedBillAllowed() {
+        ChargeBill bill = paidBill();
+        bill.setStatus(ChargeBillStatus.REFUNDED);
+        ReflectionTestUtils.setField(bill, "id", 99L);
+        when(chargeBillRepository.findById(99L)).thenReturn(Optional.of(bill));
+        when(invoiceRecordRepository.findFirstByChargeBillIdAndStatus(99L, InvoiceStatus.ISSUED))
+                .thenReturn(Optional.empty());
+        when(invoiceRecordRepository.save(any(InvoiceRecord.class))).thenAnswer(invocation -> {
+            InvoiceRecord invoice = invocation.getArgument(0);
+            ReflectionTestUtils.setField(invoice, "id", 301L);
+            return invoice;
+        });
+
+        var response = service.issueInvoiceForOperator(billingOperator("ADMIN", 1002L), 99L,
+                new IssueInvoiceRequest("client"));
+
+        assertThat(response.chargeBillId()).isEqualTo(99L);
+        verify(invoiceRecordRepository).save(any(InvoiceRecord.class));
+    }
+
+    @Test
+    void reprintInvoiceForOperatorRejectsNonIssuedInvoice() {
+        InvoiceRecord invoice = invoiceWithStatus(301L, 99L, InvoiceStatus.VOIDED);
+        LocalDateTime previousPrintedAt = invoice.getLastPrintedAt();
+        when(invoiceRecordRepository.findById(301L)).thenReturn(Optional.of(invoice));
+
+        assertThatThrownBy(() -> service.reprintInvoiceForOperator(billingOperator("CASHIER", 1001L), 301L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.STATE_CONFLICT));
+
+        assertThat(invoice.getPrintedCount()).isEqualTo(1);
+        assertThat(invoice.getLastPrintedAt()).isEqualTo(previousPrintedAt);
+    }
+
+    @Test
     void invoiceAndSettlementFlow() {
         ChargeBill bill = paidBill();
         ReflectionTestUtils.setField(bill, "id", 99L);
@@ -818,6 +1017,23 @@ class BillingApplicationServiceTest {
         refund.setReason("退费");
         refund.setAppliedAt(LocalDateTime.now());
         return refund;
+    }
+
+    private InvoiceRecord issuedInvoice(Long id, Long chargeBillId) {
+        return invoiceWithStatus(id, chargeBillId, InvoiceStatus.ISSUED);
+    }
+
+    private InvoiceRecord invoiceWithStatus(Long id, Long chargeBillId, InvoiceStatus status) {
+        InvoiceRecord invoice = new InvoiceRecord();
+        ReflectionTestUtils.setField(invoice, "id", id);
+        ReflectionTestUtils.setField(invoice, "version", 0L);
+        invoice.setInvoiceNo("INV" + id);
+        invoice.setChargeBillId(chargeBillId);
+        invoice.setStatus(status);
+        invoice.setIssuedAt(LocalDateTime.now().minusMinutes(5));
+        invoice.setPrintedCount(1);
+        invoice.setLastPrintedAt(invoice.getIssuedAt());
+        return invoice;
     }
 
     private CurrentUserInfo patientUser(Long patientId) {
