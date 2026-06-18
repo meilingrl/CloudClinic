@@ -134,3 +134,53 @@
 ## R16 PASSED 病案归档 blocking 改为服务端事实读模型
 结果：v15 已将 medical-record-service 病案归档 blocking 校验从信任客户端 `ArchiveChecklistRequest` 改为读取服务端 `case_archive_readiness` 事实读模型；缺失 readiness 或任一关键事实缺失时默认阻塞归档，客户端 checklist 仅保留通知失败、AI 降级和 RAG 未命中等 warning 确认。新增 service-token 保护的内部 `/api/internal/medical-record/archive-readiness` 写入入口，用于 billing、医技、处置、药房等可信服务上报支付完成、退款中、结果完成、处置完成和发药完成事实；迁移新增 `case_archive_readiness` 表，按 `visit_case_id` 唯一保存事实快照和来源证据。
 测试：Runner 执行 `cd /root/work/backend-services && mvn -pl medical-record-service -am test` 通过，medical-record-service 18 个用例失败 0 个；新增应用服务测试覆盖客户端 completion 布尔值无法绕过 blocking、缺失事实默认阻塞、readiness 完整后可归档；新增 SpringBootTest 使用真实随机端口、真实 service token、H2 + Flyway + JPA repository 验证内部 readiness HTTP 入口鉴权和持久化。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
+
+---
+
+## 剩余修复计划（R17+）
+
+### R17 PASSED 挂号支付到候诊和 VisitCaseCreatedEvent 闭环
+结果：v16 已补齐 `PaymentSucceededEvent(REGISTRATION) -> RegistrationPaidEvent -> VisitCaseCreatedEvent` 的真实服务间推进。billing-service 新增 registration 内部客户端和 outbox dispatcher，仅对 `businessType=REGISTRATION` 的 `PaymentSucceededEvent` 派发支付成功事实；registration-service 幂等消费支付成功事件，创建候诊票并发布包含挂号、患者、医生、科室、账单、候诊票、支付记录和来源事件的 `RegistrationPaidEvent`；registration outbox 继续派发到 outpatient 内部接口；outpatient-service 幂等消费后创建 `VisitCase`，并发布包含 visit case、挂号、医生/科室快照、账单、候诊票、支付记录和来源事件的 `VisitCaseCreatedEvent`。
+测试：Runner 执行 `cd /root/work/backend-services && mvn -pl billing-service,registration-service,outpatient-service -am test` 通过，覆盖 billing/registration/outpatient 及依赖模块；新增真实 H2 + Flyway + JPA/outbox 集成测试验证 registration 支付事件创建候诊票并写出 `RegistrationPaidEvent`、outpatient 挂号已支付事件创建 VisitCase 并写出 `VisitCaseCreatedEvent`，重复事件保持幂等；新增 `MockRestServiceServer` HTTP client 契约测试验证 service token、`X-Trace-Id`、`Idempotency-Key`、JSON 请求体和内部 URL。随后执行 `cd /root/work/backend-services && mvn test`，18 个后端模块 reactor 全部 SUCCESS；执行 `cd /root/work/frontend && npm run build` 通过。
+
+### R18 NEW 挂号创建接入 catalog 排班号源事实
+任务：registration-service 创建挂号时以 `scheduleId` 调用 catalog 内部排班快照/预占接口生成医生、科室、日期、时段和挂号费快照；前端兼容字段不再作为领域事实。补充 catalog client 和挂号创建真实服务端事实测试。
+
+### R19 NEW 门诊与队列读写入口接入角色和归属授权
+任务：outpatient 详情、初诊、诊断、AI 建议、医嘱确认以及 registration 队列叫号/过号/重叫/接诊/完成全部绑定 `@CurrentUser`，按患者本人、医生 profile/科室、护士/管理员角色校验。
+
+### R20 NEW 主链路幂等与挂号补偿/退号取消账单路径
+任务：为挂号创建、billing 支付、队列推进、医嘱确认、退号补齐 `Idempotency-Key` 强制、请求哈希、响应快照和冲突返回；为 `WAIT_PAY_BILL_PENDING` 增加补偿上下文和重试入口；退号先取消未支付收费单，失败保持原状态。
+
+### R21 NEW 医嘱支付到医技/处置/处方/药房任务闭环
+任务：扩展 billing `PaymentSucceededEvent` payload 或业务快照读模型，使医技/处置任务、处方支付和药房待发药任务能由事件自动创建；医技/处置创建任务后发布 `TaskCreated` 事件。
+
+### R22 NEW 退款与退药事实源闭环
+任务：实现 `RefundSucceededEvent`/`RefundManuallyClosedEvent` 到医技、处置、处方、药房的 Inbox 消费；药房退药申请必须通过 billing 创建退款并保存退款事实，完成由 billing 退款终态驱动或强校验后推进。
+
+### R23 NEW 未支付处方撤回正确路径
+任务：处方已确认未支付时支持撤回；有未支付收费单先同步取消 billing 收费单，成功后发布 `PrescriptionWithdrawnEvent`，失败保留原状态并记录可重试上下文。
+
+### R24 NEW 认证版本失效与 service token traceId 校验
+任务：网关或高风险业务服务按 auth-service 当前 `permissionsVersion/tokenVersion` 拒绝旧 token；所有 service token guard 校验 token `traceId` 与 `X-Trace-Id` 一致。
+
+### R25 NEW 正式登录类型、activeRole 与前端认证恢复分层
+任务：`/api/auth/login` 支持 `loginType` 和 `activeRole`；前端 auth/patient compat client 分层，启动恢复调用 `/api/auth/me` 与 `/api/auth/permissions`，logout 调后端撤销 refresh token。
+
+### R26 NEW Inbox handler 级唯一键与 ops 内部治理端点
+任务：将 Inbox 唯一维度改为 `eventId + handlerName`，补齐 ai/medical-record/notification 等服务内部 ops outbox/inbox/dead-letter 查询、handler 级 replay/skip，命令包含 `subscriberService/handlerName/archiveImpact/skipReason`。
+
+### R27 NEW ops-service 独立持久化审计
+任务：新增 `his_ops` schema/Flyway、docker-compose 配置和实体/仓库，持久化运维查询、重放/跳过审计、目标服务健康快照。
+
+### R28 NEW R4/R5 写接口统一幂等
+任务：AI 调用、AI 流式会话、通知投递、病历保存/归档、ops replay/skip 等写接口强制 `Idempotency-Key` 并落表，重复请求返回原响应，不同请求体冲突。
+
+### R29 NEW 验收脚本 strict live 与真实断言
+任务：`p0_acceptance.sh`、`full_flow_acceptance.sh` 默认 strict live，网关不可用或事件缺失返回失败；补充本轮业务 ID、事件 outbox/inbox、权限、通知游标、AI final、归档 blocking 断言；`exception_scenarios.sh` 执行真实异常 API 序列。
+
+### R30 NEW Docker 和仓库生成物治理
+任务：为后端服务提供独立 Dockerfile/多阶段构建，docker-compose 正式模式使用服务镜像；补齐 `.gitignore`，从索引移除已跟踪 `target/`/构建产物，保留必要交付物到明确目录。
+
+### R31 NEW 前端契约测试
+任务：增加前端测试脚本，覆盖 API client live 错误、mock 禁用、auth restore/me/permissions/logout、patient compat client、AI stream 状态机、WebSocket 断线补拉。

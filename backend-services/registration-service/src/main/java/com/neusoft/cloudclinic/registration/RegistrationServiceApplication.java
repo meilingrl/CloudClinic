@@ -1,6 +1,7 @@
 package com.neusoft.cloudclinic.registration;
 
 import com.neusoft.cloudclinic.registration.config.BillingClientProperties;
+import com.neusoft.cloudclinic.registration.config.OutpatientClientProperties;
 import com.neusoft.cloudclinic.registration.config.PatientClientProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -9,7 +10,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 @SpringBootApplication
-@EnableConfigurationProperties({BillingClientProperties.class, PatientClientProperties.class})
+@EnableConfigurationProperties({BillingClientProperties.class, PatientClientProperties.class,
+        OutpatientClientProperties.class})
 @EntityScan({"com.neusoft.cloudclinic.registration.domain", "com.neusoft.cloudclinic.common.domain"})
 @EnableJpaRepositories({"com.neusoft.cloudclinic.registration.repository", "com.neusoft.cloudclinic.common.repository"})
 public class RegistrationServiceApplication {

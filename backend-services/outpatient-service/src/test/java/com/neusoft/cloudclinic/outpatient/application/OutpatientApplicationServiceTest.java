@@ -31,9 +31,11 @@ import com.neusoft.cloudclinic.outpatient.repository.MedicalOrderRepository;
 import com.neusoft.cloudclinic.outpatient.repository.VisitCaseRepository;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class OutpatientApplicationServiceTest {
@@ -66,6 +68,25 @@ class OutpatientApplicationServiceTest {
         assertThat(created.status()).isEqualTo(VisitCaseStatus.WAITING);
         assertThat(duplicate.id()).isEqualTo(101L);
         verify(visitCaseRepository, times(1)).save(any(VisitCase.class));
+        ArgumentCaptor<Map> payloadCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(outboxEventPublisher).publish(eq("VisitCaseCreatedEvent"), eq("VisitCase"), eq(101L),
+                any(), eq("outpatient.visit-case.created.v1"), payloadCaptor.capture());
+        assertThat(payloadCaptor.getValue())
+                .containsEntry("visitCaseId", 101L)
+                .containsEntry("registrationId", 11L)
+                .containsEntry("patientId", 501L)
+                .containsEntry("departmentId", 12L)
+                .containsEntry("departmentName", "全科门诊")
+                .containsEntry("doctorProfileId", 21L)
+                .containsEntry("doctorStaffId", 301L)
+                .containsEntry("doctorName", "医生A")
+                .containsEntry("appointmentDate", "2026-06-17")
+                .containsEntry("chargeBillId", 701L)
+                .containsEntry("queueTicketId", 901L)
+                .containsEntry("paymentRecordId", 801L)
+                .containsEntry("sourceEventId", "event-1")
+                .containsEntry("sourcePaymentEventId", "pay-event-1")
+                .containsEntry("status", "WAITING");
     }
 
     @Test
@@ -155,7 +176,7 @@ class OutpatientApplicationServiceTest {
 
     private ApplyRegistrationPaidEventRequest paidEvent() {
         return new ApplyRegistrationPaidEventRequest("event-1", 11L, 501L, 12L, "全科门诊",
-                21L, 301L, "医生A", LocalDate.of(2026, 6, 17), 701L, 801L);
+                21L, 301L, "医生A", LocalDate.of(2026, 6, 17), 701L, 801L, 901L, "pay-event-1", "trace-1");
     }
 
     private VisitCase visitCase() {

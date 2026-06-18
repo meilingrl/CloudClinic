@@ -20,6 +20,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -27,9 +28,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import org.mockito.ArgumentCaptor;
 
 class RegistrationApplicationServiceTest {
 
@@ -73,13 +76,51 @@ class RegistrationApplicationServiceTest {
             return ticket;
         });
 
-        var response = service.applyPaymentSucceeded(new ApplyPaymentSucceededRequest(10L, 99L, "PAY-1", "trace"));
+        var response = service.applyPaymentSucceeded(
+                new ApplyPaymentSucceededRequest("pay-event-1", 10L, 99L, 100L, "trace"));
 
         assertThat(response.status()).isEqualTo(RegistrationStatus.WAITING);
         assertThat(response.paymentStatus()).isEqualTo(RegistrationPaymentStatus.PAID);
         assertThat(response.queueTicketId()).isEqualTo(21L);
+        ArgumentCaptor<Map> payloadCaptor = ArgumentCaptor.forClass(Map.class);
         verify(outboxEventPublisher).publish(eq("RegistrationPaidEvent"), eq("Registration"), eq(10L),
+                any(), eq("registration.paid.v1"), payloadCaptor.capture());
+        assertThat(payloadCaptor.getValue())
+                .containsEntry("registrationId", 10L)
+                .containsEntry("registrationNo", "REGTEST")
+                .containsEntry("patientId", 7L)
+                .containsEntry("departmentId", 1L)
+                .containsEntry("departmentName", "全科门诊")
+                .containsEntry("doctorProfileId", 3L)
+                .containsEntry("doctorName", "王医生")
+                .containsEntry("appointmentDate", LocalDate.now().toString())
+                .containsEntry("chargeBillId", 99L)
+                .containsEntry("queueTicketId", 21L)
+                .containsEntry("paymentRecordId", 100L)
+                .containsEntry("sourcePaymentEventId", "pay-event-1")
+                .containsEntry("traceId", "trace")
+                .containsEntry("status", "WAITING")
+                .containsEntry("paymentStatus", "PAID");
+    }
+
+    @Test
+    void duplicatePaymentSucceededDoesNotRepublishRegistrationPaid() {
+        Registration registration = paidTargetRegistration();
+        registration.setPaymentStatus(RegistrationPaymentStatus.PAID);
+        registration.setStatus(RegistrationStatus.WAITING);
+        registration.setChargeBillId(99L);
+        registration.setQueueTicketId(21L);
+        when(registrationRepository.findById(10L)).thenReturn(Optional.of(registration));
+
+        var response = service.applyPaymentSucceeded(
+                new ApplyPaymentSucceededRequest("pay-event-1", 10L, 99L, 100L, "trace"));
+
+        assertThat(response.queueTicketId()).isEqualTo(21L);
+        verify(queueTicketRepository, never()).save(any());
+        verify(outboxEventPublisher, never()).publish(eq("RegistrationPaidEvent"), eq("Registration"), eq(10L),
                 any(), eq("registration.paid.v1"), any());
+        verify(outboxEventPublisher, never()).publish(eq("QueueChangedEvent"), eq("QueueTicket"), any(),
+                any(), eq("registration.queue.changed.v1"), any());
     }
 
     @Test

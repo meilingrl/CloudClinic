@@ -14,5 +14,8 @@ public record ApplyRegistrationPaidEventRequest(
         String doctorName,
         @NotNull LocalDate appointmentDate,
         Long chargeBillId,
-        Long paymentRecordId) {
+        Long paymentRecordId,
+        Long queueTicketId,
+        String sourcePaymentEventId,
+        String traceId) {
 }

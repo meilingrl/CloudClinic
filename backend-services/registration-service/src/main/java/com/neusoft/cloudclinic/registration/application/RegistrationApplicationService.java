@@ -112,6 +112,11 @@ public class RegistrationApplicationService {
         if (registration.getStatus() == RegistrationStatus.CANCELLED) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT);
         }
+        boolean alreadyApplied = registration.getPaymentStatus() == RegistrationPaymentStatus.PAID
+                && registration.getQueueTicketId() != null;
+        if (alreadyApplied) {
+            return toRegistrationResponse(registration);
+        }
         if (registration.getQueueTicketId() == null) {
             QueueTicket ticket = new QueueTicket();
             ticket.setRegistrationId(registration.getId());
@@ -131,7 +136,7 @@ public class RegistrationApplicationService {
         }
         registration.setPaymentStatus(RegistrationPaymentStatus.PAID);
         registration.setStatus(RegistrationStatus.WAITING);
-        publishRegistrationPaid(registration, request.paymentRecordId());
+        publishRegistrationPaid(registration, request);
         return toRegistrationResponse(registration);
     }
 
@@ -259,9 +264,13 @@ public class RegistrationApplicationService {
                 registration.getVersion(), "registration.created.v1", basePayload(registration));
     }
 
-    private void publishRegistrationPaid(Registration registration, String paymentRecordId) {
+    private void publishRegistrationPaid(Registration registration, ApplyPaymentSucceededRequest request) {
         Map<String, Object> payload = basePayload(registration);
-        payload.put("paymentRecordId", paymentRecordId);
+        payload.put("chargeBillId", registration.getChargeBillId());
+        payload.put("queueTicketId", registration.getQueueTicketId());
+        payload.put("paymentRecordId", request.paymentRecordId());
+        payload.put("sourcePaymentEventId", request.eventId());
+        payload.put("traceId", request.traceId());
         outboxEventPublisher.publish("RegistrationPaidEvent", "Registration", registration.getId(),
                 registration.getVersion(), "registration.paid.v1", payload);
     }
@@ -279,13 +288,21 @@ public class RegistrationApplicationService {
     }
 
     private Map<String, Object> basePayload(Registration registration) {
-        return new java.util.LinkedHashMap<>(Map.of(
-                "registrationId", registration.getId(),
-                "registrationNo", registration.getRegistrationNo(),
-                "patientId", registration.getPatientId(),
-                "doctorProfileId", registration.getDoctorProfileId(),
-                "departmentId", registration.getDepartmentId(),
-                "status", registration.getStatus().name(),
-                "paymentStatus", registration.getPaymentStatus().name()));
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("registrationId", registration.getId());
+        payload.put("registrationNo", registration.getRegistrationNo());
+        payload.put("patientId", registration.getPatientId());
+        payload.put("departmentId", registration.getDepartmentId());
+        payload.put("departmentName", registration.getDepartmentName());
+        payload.put("doctorProfileId", registration.getDoctorProfileId());
+        payload.put("doctorStaffId", registration.getDoctorStaffId());
+        payload.put("doctorName", registration.getDoctorName());
+        payload.put("appointmentDate", registration.getAppointmentDate() == null
+                ? null : registration.getAppointmentDate().toString());
+        payload.put("chargeBillId", registration.getChargeBillId());
+        payload.put("queueTicketId", registration.getQueueTicketId());
+        payload.put("status", registration.getStatus().name());
+        payload.put("paymentStatus", registration.getPaymentStatus().name());
+        return payload;
     }
 }

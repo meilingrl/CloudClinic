@@ -163,7 +163,30 @@ public class OutpatientApplicationService {
         visitCase.setChargeBillId(request.chargeBillId());
         visitCase.setStatus(VisitCaseStatus.WAITING);
         visitCaseRepository.save(visitCase);
+        publishVisitCaseCreated(visitCase, request);
         return toVisitCaseResponse(visitCase);
+    }
+
+    private void publishVisitCaseCreated(VisitCase visitCase, ApplyRegistrationPaidEventRequest request) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("visitCaseId", visitCase.getId());
+        payload.put("visitNo", visitCase.getVisitNo());
+        payload.put("registrationId", visitCase.getRegistrationId());
+        payload.put("patientId", visitCase.getPatientId());
+        payload.put("departmentId", visitCase.getDepartmentId());
+        payload.put("departmentName", visitCase.getDepartmentName());
+        payload.put("doctorProfileId", visitCase.getDoctorProfileId());
+        payload.put("doctorStaffId", visitCase.getDoctorStaffId());
+        payload.put("doctorName", visitCase.getDoctorName());
+        payload.put("appointmentDate", visitCase.getAppointmentDate().toString());
+        payload.put("chargeBillId", visitCase.getChargeBillId());
+        payload.put("queueTicketId", request.queueTicketId());
+        payload.put("paymentRecordId", request.paymentRecordId());
+        payload.put("sourceEventId", request.eventId());
+        payload.put("sourcePaymentEventId", request.sourcePaymentEventId());
+        payload.put("status", visitCase.getStatus().name());
+        outboxEventPublisher.publish("VisitCaseCreatedEvent", "VisitCase", visitCase.getId(),
+                visitCase.getVersion(), "outpatient.visit-case.created.v1", payload);
     }
 
     private void publishMedicalOrderConfirmed(VisitCase visitCase, MedicalOrder order) {
