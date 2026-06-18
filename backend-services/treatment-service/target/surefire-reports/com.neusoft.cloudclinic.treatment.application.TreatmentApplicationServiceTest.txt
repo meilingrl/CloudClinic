@@ -1,4 +1,0 @@
--------------------------------------------------------------------------------
-Test set: com.neusoft.cloudclinic.treatment.application.TreatmentApplicationServiceTest
--------------------------------------------------------------------------------
-Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.145 s -- in com.neusoft.cloudclinic.treatment.application.TreatmentApplicationServiceTest

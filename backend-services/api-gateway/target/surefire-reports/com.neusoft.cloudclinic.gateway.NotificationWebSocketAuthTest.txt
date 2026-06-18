@@ -1,4 +1,0 @@
--------------------------------------------------------------------------------
-Test set: com.neusoft.cloudclinic.gateway.NotificationWebSocketAuthTest
--------------------------------------------------------------------------------
-Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.931 s -- in com.neusoft.cloudclinic.gateway.NotificationWebSocketAuthTest

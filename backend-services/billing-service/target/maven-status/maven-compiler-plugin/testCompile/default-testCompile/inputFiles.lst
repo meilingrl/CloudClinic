@@ -1,7 +1,0 @@
-/root/work/backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/application/BillingApplicationServiceTest.java
-/root/work/backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/application/BillingInvoiceAuditingIntegrationTest.java
-/root/work/backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/application/BillingServiceApplicationTest.java
-/root/work/backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/config/BillingSecurityConfigTest.java
-/root/work/backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/controller/BillingControllerTest.java
-/root/work/backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/security/BillingJwtAuthenticationFilterTest.java
-/root/work/backend-services/billing-service/src/test/java/com/neusoft/cloudclinic/billing/security/ServiceTokenGuardTest.java

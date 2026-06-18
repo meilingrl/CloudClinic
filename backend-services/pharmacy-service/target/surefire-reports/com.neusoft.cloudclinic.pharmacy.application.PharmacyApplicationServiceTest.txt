@@ -1,4 +1,0 @@
--------------------------------------------------------------------------------
-Test set: com.neusoft.cloudclinic.pharmacy.application.PharmacyApplicationServiceTest
--------------------------------------------------------------------------------
-Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.138 s -- in com.neusoft.cloudclinic.pharmacy.application.PharmacyApplicationServiceTest

@@ -2,4 +2,11 @@ opencode.json
 opencode2.json
 .codex/*
 .opencode/*
-.gitignore
+
+# Build outputs
+backend-services/**/target/
+frontend/dist/
+frontend/node_modules/
+
+# Logs
+*.log

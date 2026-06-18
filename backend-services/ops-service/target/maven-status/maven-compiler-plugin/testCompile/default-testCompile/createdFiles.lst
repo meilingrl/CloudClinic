@@ -1,5 +1,0 @@
-com/neusoft/cloudclinic/ops/config/OpsTargetPropertiesTest.class
-com/neusoft/cloudclinic/ops/OpsServiceApplicationTest.class
-com/neusoft/cloudclinic/ops/application/OpsAggregationServiceTest.class
-com/neusoft/cloudclinic/ops/security/ServiceTokenGuardTest.class
-com/neusoft/cloudclinic/ops/infrastructure/OpsDownstreamClientTest.class
