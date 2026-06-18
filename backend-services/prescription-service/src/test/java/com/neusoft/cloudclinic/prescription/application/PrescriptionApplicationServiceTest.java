@@ -5,9 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,9 +31,11 @@ import com.neusoft.cloudclinic.prescription.repository.PrescriptionRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class PrescriptionApplicationServiceTest {
@@ -100,8 +101,9 @@ class PrescriptionApplicationServiceTest {
             ReflectionTestUtils.setField(saved, "id", 301L);
             return saved;
         });
+        when(itemRepository.findByPrescriptionIdOrderByIdAsc(101L)).thenReturn(List.of(item(1L, 101L)));
 
-        var confirmed = service.confirm(101L, new ConfirmPrescriptionRequest(201L));
+        var confirmed = service.confirm(101L, new ConfirmPrescriptionRequest(201L, null, null));
 
         assertThat(confirmed.status()).isEqualTo(PrescriptionStatus.CONFIRMED);
         assertThat(record.getReviewStatus()).isEqualTo(PrescriptionAiReviewStatus.CONFIRMED_BOUND);
@@ -115,9 +117,67 @@ class PrescriptionApplicationServiceTest {
         when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
         when(aiReviewRecordRepository.findById(999L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> service.confirm(101L, new ConfirmPrescriptionRequest(999L)))
+        assertThatThrownBy(() -> service.confirm(101L, new ConfirmPrescriptionRequest(999L, null, null)))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("AI_REVIEW_REQUIRED");
+    }
+
+    @Test
+    void confirmRejectsHighRiskReviewWithoutManualOverrideBasis() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.DRAFT);
+        PrescriptionAiReviewRecord record = reviewRecord(201L, 101L, 1L, PrescriptionAiReviewStatus.READY_FOR_CONFIRM);
+        record.setRiskLevel("HIGH");
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(aiReviewRecordRepository.findById(201L)).thenReturn(Optional.of(record));
+
+        assertThatThrownBy(() -> service.confirm(101L,
+                new ConfirmPrescriptionRequest(201L, "   ", null)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("AI_HIGH_RISK_OVERRIDE_REQUIRED");
+
+        assertThat(prescription.getStatus()).isEqualTo(PrescriptionStatus.DRAFT);
+        assertThat(prescription.getConfirmedAiReviewId()).isNull();
+        assertThat(prescription.getManualOverrideReason()).isNull();
+        assertThat(record.getReviewStatus()).isEqualTo(PrescriptionAiReviewStatus.READY_FOR_CONFIRM);
+        verify(paymentReadModelRepository, never()).save(any());
+        verify(outboxEventPublisher, never()).publish(any(), any(), any(), any(), any(), anyMap());
+    }
+
+    @Test
+    void confirmHighRiskReviewPersistsManualOverrideAndPublishesAuditPayload() {
+        Prescription prescription = prescription(101L, 1L, PrescriptionStatus.DRAFT);
+        PrescriptionAiReviewRecord record = reviewRecord(201L, 101L, 1L, PrescriptionAiReviewStatus.READY_FOR_CONFIRM);
+        record.setRiskLevel("CRITICAL");
+        when(prescriptionRepository.findById(101L)).thenReturn(Optional.of(prescription));
+        when(aiReviewRecordRepository.findById(201L)).thenReturn(Optional.of(record));
+        when(paymentReadModelRepository.findByPrescriptionId(101L)).thenReturn(Optional.empty());
+        when(paymentReadModelRepository.save(any(PrescriptionPaymentReadModel.class))).thenAnswer(invocation -> {
+            PrescriptionPaymentReadModel saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 301L);
+            return saved;
+        });
+        when(itemRepository.findByPrescriptionIdOrderByIdAsc(101L)).thenReturn(List.of(item(1L, 101L)));
+
+        var confirmed = service.confirm(101L,
+                new ConfirmPrescriptionRequest(201L, " 药师已复核，可短期使用 ", " APPROVAL-20260618 "));
+
+        assertThat(confirmed.status()).isEqualTo(PrescriptionStatus.CONFIRMED);
+        assertThat(confirmed.manualOverrideReason()).isEqualTo("药师已复核，可短期使用");
+        assertThat(confirmed.approvalReference()).isEqualTo("APPROVAL-20260618");
+        assertThat(prescription.getManualOverrideReason()).isEqualTo("药师已复核，可短期使用");
+        assertThat(prescription.getApprovalReference()).isEqualTo("APPROVAL-20260618");
+        assertThat(record.getReviewStatus()).isEqualTo(PrescriptionAiReviewStatus.CONFIRMED_BOUND);
+
+        ArgumentCaptor<Map<String, Object>> payloadCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(outboxEventPublisher).publish(eq("PrescriptionConfirmedEvent"), eq("Prescription"), eq(101L),
+                eq(1L), eq("prescription.confirmed.v1"), payloadCaptor.capture());
+        assertThat(payloadCaptor.getValue())
+                .containsEntry("confirmedAiReviewId", 201L)
+                .containsEntry("aiReviewRecordId", 201L)
+                .containsEntry("aiReviewRiskLevel", "CRITICAL")
+                .containsEntry("aiReviewStatus", "CONFIRMED_BOUND")
+                .containsEntry("manualOverrideReason", "药师已复核，可短期使用")
+                .containsEntry("approvalReference", "APPROVAL-20260618");
     }
 
     @Test

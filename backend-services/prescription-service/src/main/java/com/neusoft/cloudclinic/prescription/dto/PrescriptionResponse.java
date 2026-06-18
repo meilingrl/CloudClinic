@@ -8,7 +8,7 @@ import java.util.List;
 public record PrescriptionResponse(Long id, String prescriptionNo, PrescriptionStatus status,
         Long medicalOrderId, Long visitCaseId, Long registrationId, Long patientId,
         Long doctorStaffId, Long departmentId, String diagnosisSummary, Long templateId,
-        BigDecimal totalAmount, Long confirmedAiReviewId, Long chargeBillId,
-        LocalDateTime confirmedAt, LocalDateTime withdrawnAt, LocalDateTime paidAt,
+        BigDecimal totalAmount, Long confirmedAiReviewId, String manualOverrideReason, String approvalReference,
+        Long chargeBillId, LocalDateTime confirmedAt, LocalDateTime withdrawnAt, LocalDateTime paidAt,
         Long version, List<PrescriptionItemResponse> items, PrescriptionPaymentResponse payment) {
 }

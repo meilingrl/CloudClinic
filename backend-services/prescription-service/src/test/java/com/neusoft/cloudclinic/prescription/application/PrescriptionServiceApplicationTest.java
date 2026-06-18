@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.neusoft.cloudclinic.common.repository.OutboxEventRepository;
 import com.neusoft.cloudclinic.prescription.PrescriptionServiceApplication;
+import com.neusoft.cloudclinic.prescription.domain.Prescription;
+import com.neusoft.cloudclinic.prescription.domain.PrescriptionStatus;
+import com.neusoft.cloudclinic.prescription.repository.PrescriptionRepository;
+import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +28,9 @@ class PrescriptionServiceApplicationTest {
     @Autowired
     private OutboxEventRepository outboxEventRepository;
 
+    @Autowired
+    private PrescriptionRepository prescriptionRepository;
+
     @Test
     void contextLoadsWithPrescriptionAndCommonJpaRepositories() {
         EnableJpaRepositories repositories = PrescriptionServiceApplication.class
@@ -34,5 +41,24 @@ class PrescriptionServiceApplicationTest {
         assertThat(repositories.value())
                 .contains("com.neusoft.cloudclinic.prescription.repository",
                         "com.neusoft.cloudclinic.common.repository");
+    }
+
+    @Test
+    void flywaySchemaPersistsHighRiskManualOverrideAuditFields() {
+        Prescription prescription = new Prescription();
+        prescription.setPrescriptionNo("RXOVERRIDE001");
+        prescription.setStatus(PrescriptionStatus.CONFIRMED);
+        prescription.setVisitCaseId(80001L);
+        prescription.setPatientId(1001L);
+        prescription.setTotalAmount(new BigDecimal("28.00"));
+        prescription.setConfirmedAiReviewId(201L);
+        prescription.setManualOverrideReason("pharmacist approved high risk prescription");
+        prescription.setApprovalReference("APPROVAL-20260618");
+
+        Prescription saved = prescriptionRepository.saveAndFlush(prescription);
+        Prescription reloaded = prescriptionRepository.findById(saved.getId()).orElseThrow();
+
+        assertThat(reloaded.getManualOverrideReason()).isEqualTo("pharmacist approved high risk prescription");
+        assertThat(reloaded.getApprovalReference()).isEqualTo("APPROVAL-20260618");
     }
 }

@@ -37,6 +37,10 @@ public class Prescription extends BaseEntity {
     private BigDecimal totalAmount = BigDecimal.ZERO;
     @Column(name = "confirmed_ai_review_id")
     private Long confirmedAiReviewId;
+    @Column(name = "manual_override_reason", length = 1000)
+    private String manualOverrideReason;
+    @Column(name = "approval_reference", length = 128)
+    private String approvalReference;
     @Column(name = "charge_bill_id")
     private Long chargeBillId;
     @Column(name = "confirmed_at")
@@ -70,6 +74,10 @@ public class Prescription extends BaseEntity {
     public void setTotalAmount(BigDecimal totalAmount) { this.totalAmount = totalAmount; }
     public Long getConfirmedAiReviewId() { return confirmedAiReviewId; }
     public void setConfirmedAiReviewId(Long confirmedAiReviewId) { this.confirmedAiReviewId = confirmedAiReviewId; }
+    public String getManualOverrideReason() { return manualOverrideReason; }
+    public void setManualOverrideReason(String manualOverrideReason) { this.manualOverrideReason = manualOverrideReason; }
+    public String getApprovalReference() { return approvalReference; }
+    public void setApprovalReference(String approvalReference) { this.approvalReference = approvalReference; }
     public Long getChargeBillId() { return chargeBillId; }
     public void setChargeBillId(Long chargeBillId) { this.chargeBillId = chargeBillId; }
     public LocalDateTime getConfirmedAt() { return confirmedAt; }

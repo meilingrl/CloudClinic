@@ -27,6 +27,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -130,16 +131,21 @@ public class PrescriptionApplicationService {
                 || !prescription.getVersion().equals(record.getPrescriptionVersion())) {
             throw aiReviewRequired("review record is not READY_FOR_CONFIRM for current prescription version");
         }
+        String manualOverrideReason = trimToNull(request.manualOverrideReason());
+        String approvalReference = trimToNull(request.approvalReference());
+        requireManualOverrideForHighRisk(record, manualOverrideReason, approvalReference);
 
         prescription.setStatus(PrescriptionStatus.CONFIRMED);
         prescription.setConfirmedAt(LocalDateTime.now());
         prescription.setConfirmedAiReviewId(record.getId());
+        prescription.setManualOverrideReason(manualOverrideReason);
+        prescription.setApprovalReference(approvalReference);
         record.setReviewStatus(PrescriptionAiReviewStatus.CONFIRMED_BOUND);
         record.setBoundAt(prescription.getConfirmedAt());
 
         PrescriptionPaymentReadModel payment = paymentReadModelRepository.findByPrescriptionId(prescriptionId)
                 .orElseGet(() -> createUnpaidPaymentReadModel(prescriptionId));
-        publishPrescriptionConfirmed(prescription, items(prescriptionId), payment);
+        publishPrescriptionConfirmed(prescription, record, items(prescriptionId), payment);
         return toResponse(prescription, items(prescriptionId));
     }
 
@@ -216,6 +222,22 @@ public class PrescriptionApplicationService {
         return new BusinessException(ErrorCode.STATE_CONFLICT, "AI_REVIEW_REQUIRED: " + detail);
     }
 
+    private void requireManualOverrideForHighRisk(PrescriptionAiReviewRecord record, String manualOverrideReason,
+            String approvalReference) {
+        if (isHighRisk(record.getRiskLevel()) && manualOverrideReason == null && approvalReference == null) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "AI_HIGH_RISK_OVERRIDE_REQUIRED: manualOverrideReason or approvalReference is required");
+        }
+    }
+
+    private boolean isHighRisk(String riskLevel) {
+        if (riskLevel == null) {
+            return false;
+        }
+        String normalized = riskLevel.trim().toUpperCase(Locale.ROOT);
+        return "HIGH".equals(normalized) || "CRITICAL".equals(normalized);
+    }
+
     private BigDecimal totalAmount(List<PrescriptionItemRequest> items) {
         return items.stream()
                 .map(item -> item.unitPrice().multiply(BigDecimal.valueOf(item.quantity())))
@@ -254,9 +276,21 @@ public class PrescriptionApplicationService {
         return value == null || value.isBlank() ? defaultValue : value;
     }
 
-    private void publishPrescriptionConfirmed(Prescription prescription, List<PrescriptionItem> items,
-            PrescriptionPaymentReadModel payment) {
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private void publishPrescriptionConfirmed(Prescription prescription, PrescriptionAiReviewRecord aiReviewRecord,
+            List<PrescriptionItem> items, PrescriptionPaymentReadModel payment) {
         Map<String, Object> payload = prescriptionPayload(prescription, items);
+        payload.put("aiReviewRecordId", aiReviewRecord.getId());
+        payload.put("aiReviewRecordVersion", aiReviewRecord.getVersion());
+        payload.put("aiReviewRiskLevel", aiReviewRecord.getRiskLevel());
+        payload.put("aiReviewStatus", aiReviewRecord.getReviewStatus().name());
         payload.put("paymentReadModelId", payment.getId());
         payload.put("billingBusinessType", BUSINESS_TYPE);
         outboxEventPublisher.publish("PrescriptionConfirmedEvent", "Prescription", prescription.getId(),
@@ -286,6 +320,8 @@ public class PrescriptionApplicationService {
         payload.put("departmentId", prescription.getDepartmentId());
         payload.put("totalAmount", prescription.getTotalAmount());
         payload.put("confirmedAiReviewId", prescription.getConfirmedAiReviewId());
+        payload.put("manualOverrideReason", prescription.getManualOverrideReason());
+        payload.put("approvalReference", prescription.getApprovalReference());
         payload.put("items", items.stream().map(this::toItemResponse).toList());
         return payload;
     }
@@ -298,9 +334,11 @@ public class PrescriptionApplicationService {
                 prescription.getStatus(), prescription.getMedicalOrderId(), prescription.getVisitCaseId(),
                 prescription.getRegistrationId(), prescription.getPatientId(), prescription.getDoctorStaffId(),
                 prescription.getDepartmentId(), prescription.getDiagnosisSummary(), prescription.getTemplateId(),
-                prescription.getTotalAmount(), prescription.getConfirmedAiReviewId(), prescription.getChargeBillId(),
-                prescription.getConfirmedAt(), prescription.getWithdrawnAt(), prescription.getPaidAt(),
-                prescription.getVersion(), items.stream().map(this::toItemResponse).toList(), payment);
+                prescription.getTotalAmount(), prescription.getConfirmedAiReviewId(),
+                prescription.getManualOverrideReason(), prescription.getApprovalReference(),
+                prescription.getChargeBillId(), prescription.getConfirmedAt(), prescription.getWithdrawnAt(),
+                prescription.getPaidAt(), prescription.getVersion(), items.stream().map(this::toItemResponse).toList(),
+                payment);
     }
 
     private PrescriptionItemResponse toItemResponse(PrescriptionItem item) {
