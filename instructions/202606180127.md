@@ -1,1 +1,0 @@
-$cangjie-requirement-design-harness  根据代码审查的结果 reviews/202606180112_full_project_parallel_review 进行完整的需求设计
