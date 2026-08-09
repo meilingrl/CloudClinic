@@ -506,8 +506,6 @@ public class RegistrationApplicationService {
         }
         ticket.setStatus(QueueTicketStatus.DONE);
         ticket.setFinishedAt(LocalDateTime.now());
-        registrationRepository.findById(ticket.getRegistrationId())
-                .ifPresent(registration -> registration.setStatus(RegistrationStatus.COMPLETED));
         publishQueueChanged(ticket, "QUEUE_DONE");
         return toQueueTicketResponse(ticket);
     }
