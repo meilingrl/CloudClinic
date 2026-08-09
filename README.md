@@ -1,6 +1,6 @@
-# MedicalHealth CloudClinic 项目文档说明
+# CloudClinic 智慧云诊所
 
-开源仓库完整地址：https://github.com/SWT2-2/MedicalHealth
+本仓库是 CloudClinic 的个人整理版本，保留团队项目的完整协作历史，并在此基础上进行公开前的安全、依赖与文档整理。
 
 本文档面向课程评审和项目交接，基于当前代码仓库整理项目简介、功能说明、安装部署指南、使用说明、开发成员及分工。
 
@@ -171,8 +171,8 @@ MedicalHealth
 ### 4.2 获取源码
 
 ```bash
-git clone https://github.com/SWT2-2/MedicalHealth.git
-cd MedicalHealth
+git clone https://github.com/meilingrl/CloudClinic.git
+cd CloudClinic
 ```
 
 ### 4.3 配置环境变量
@@ -202,6 +202,7 @@ Copy-Item .env.example .env
 | `SERVICE_TOKEN_SECRET` | 服务间调用 token 密钥，至少 32 字节 |
 | `CLOUDCLINIC_AI_DEEPSEEK_ENABLED` | 是否启用 DeepSeek AI 调用 |
 | `DEEPSEEK_API_KEY` | DeepSeek API Key；不配置时可走降级/演示逻辑 |
+| `CLOUDCLINIC_CORS_ALLOWED_ORIGINS` | 允许访问网关的浏览器来源，使用英文逗号分隔；部署时显式填写 |
 
 不要提交 `.env`、本机密钥或个人 IDE 配置。
 
@@ -251,21 +252,21 @@ docker compose up -d --build
 
 ```bash
 cd backend-services
-./mvnw clean test
+mvn clean test
 ```
 
 Windows PowerShell：
 
 ```powershell
 cd backend-services
-.\mvnw.cmd clean test
+mvn clean test
 ```
 
 如果只希望编译打包、不运行测试：
 
 ```bash
 cd backend-services
-./mvnw -DskipTests package
+mvn -DskipTests package
 ```
 
 后端本地运行单个服务时，需要先准备 MySQL 和相关服务地址。推荐先用 Docker Compose 启动 MySQL 和依赖服务，再运行目标服务的 Spring Boot 主类。
@@ -416,13 +417,19 @@ http://localhost:8188/kingbase-visit-records.html
 8. 在“AI 排班”生成排班建议、检查冲突并应用。
 9. 在“运维事件”查看 outbox、inbox、dead-letter，并执行重放或跳过。
 
-## 6. 项目验证建议
+## 6. 协作与个人贡献
+
+CloudClinic 是团队协作项目，不是个人独立完成。我的工作主要集中在需求推进、跨模块集成、前后端联调、调试、测试与交付闭环，也参与了部分核心功能实现。仓库中的 `meilingluo` 提交身份对应本人；更具体的职责、代表性工作和协作边界见 [`docs/personal-contribution.md`](docs/personal-contribution.md)。
+
+开发过程中使用了 AI 辅助进行检索、代码草拟和排错，但需求判断、代码取舍、集成验证、问题修复和最终交付由我实际推进。我也在继续补足技术原理与独立编码能力。
+
+## 7. 项目验证建议
 
 提交前建议至少执行以下检查：
 
 ```bash
 cd backend-services
-./mvnw clean test
+mvn clean test
 ```
 
 ```bash
@@ -442,9 +449,11 @@ docker compose ps
 2. 医生接诊/诊断/检查检验/处方/病历归档。
 3. 管理端知识库 RAG/Prompt 版本/AI 排班/运维事件重放。
 
-## 7. 注意事项
+## 8. 注意事项
 
 - `.env` 中的密钥和 API Key 请通过环境变量注入。
+- AI 调用默认关闭；只有在明确配置 API Key 后再启用。部署环境应更换数据库、JWT 和服务间调用密钥，并显式限制 CORS 来源。
+- 演示账号和演示数据只用于本地课程环境，不应直接用于真实医疗或生产场景。
 - `frontend/node_modules`、`frontend/dist`、`backend-services/**/target`、`harmony/**/build` 等构建产物不应进入源码提交。
 - 若 DeepSeek API Key 未配置，AI 场景可能使用降级结果或演示结果，演示真实模型调用前需检查 `.env`。
 - 若 Docker 首次启动慢，可先查看 MySQL 健康检查和各服务 Flyway 迁移日志。
