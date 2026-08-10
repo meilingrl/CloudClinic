@@ -6,8 +6,8 @@ spring:
     name: medical-tech-service
   datasource:
     url: jdbc:mysql://localhost:3306/his_medical_tech?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&createDatabaseIfNotExist=true
-    username: root
-    password: root
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
   flyway:
     enabled: true

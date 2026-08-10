@@ -28,7 +28,8 @@ export interface PayRegistrationFeeRequest {
 }
 
 export class CloudClinicApi {
-  static readonly frontendBaseUrl: string = 'http://162.243.120.49:15173';
+  // Local demo default. Replace through the app's environment-specific configuration before deployment.
+  static readonly frontendBaseUrl: string = 'http://127.0.0.1:5173';
 
   static patientLogin(): ApiRequestDescriptor {
     return {

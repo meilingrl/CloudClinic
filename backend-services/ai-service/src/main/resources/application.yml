@@ -8,8 +8,8 @@ spring:
     import: optional:classpath:application-local-ai.yml
   datasource:
     url: jdbc:mysql://localhost:3306/his_ai?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&createDatabaseIfNotExist=true
-    username: root
-    password: root
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
   flyway:
     enabled: true
@@ -25,7 +25,7 @@ spring:
 cloudclinic:
   ai:
     deepseek:
-      enabled: true
+      enabled: ${CLOUDCLINIC_AI_DEEPSEEK_ENABLED:false}
       base-url: https://api.deepseek.com
       chat-completions-path: /chat/completions
       model: deepseek-v4-flash
